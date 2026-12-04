@@ -191,6 +191,9 @@ object CloudSessions : Table("cloud_sessions") {
         // A list of one kind reads these instead of filtering the rows of the other kind after the lookup.
         index("cloud_session_owner_kind", false, teamId, ownerId, kind, createdAt)
         index("cloud_session_team_kind", false, teamId, kind, createdAt)
+        // The team directory (`?scope=team`): one page per live state, newest first, of the team or of one owner.
+        index("cloud_session_team_state", false, teamId, state, createdAt)
+        index("cloud_session_owner_state", false, teamId, ownerId, state, createdAt)
         index("cloud_session_due", false, reconcileAfter)
         // The sessions that are running, for the todo reminder's pass: few among all the sessions that ever ran.
         index("cloud_session_running", false, state, desiredState)

@@ -58,6 +58,15 @@ interface CloudSessionStore {
     suspend fun insert(session: CloudSession, actor: CloudActor, idempotency: IdempotencyRequest?, retainedLimit: Int): CloudCreateOutcome
     suspend fun find(teamId: String, id: String): CloudSession?
     suspend fun list(teamId: String, query: CloudSessionQuery): CloudSessionPage
+    /**
+     * The team directory ([CloudDirectoryQuery]): the sessions in [DIRECTORY_STATES], of every kind, newest first. This default
+     * pages through [list] and serves stores that keep few sessions; the SQL store reads the directory's own index.
+     */
+    suspend fun directory(teamId: String, query: CloudDirectoryQuery): CloudDirectoryPage {
+        val page = list(teamId, CloudSessionQuery(owner = query.owner, states = DIRECTORY_STATES, beforeId = query.beforeId, limit = query.limit,
+            kinds = CloudSessionKind.entries.toSet()))
+        return CloudDirectoryPage(page.sessions.map { CloudDirectoryEntry(it.id, it.name, it.ownerId, it.ownerUsername, it.createdAt) }, page.nextBeforeId)
+    }
     suspend fun executions(teamId: String, sessionId: String): List<CloudExecution>
     suspend fun execution(sessionId: String, epoch: Int): CloudExecution?
 

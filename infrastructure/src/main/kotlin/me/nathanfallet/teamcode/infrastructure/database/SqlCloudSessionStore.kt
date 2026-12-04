@@ -118,6 +118,28 @@ class SqlCloudSessionStore(private val database: Database) : CloudSessionStore {
         CloudSessionPage(sessions, if (rows.size > query.limit) sessions.last().id else null)
     }
 
+    override suspend fun directory(teamId: String, query: CloudDirectoryQuery): CloudDirectoryPage = database.query {
+        val cursor = query.beforeId?.let { before ->
+            CloudSessions.select(CloudSessions.createdAt).where { (CloudSessions.id eq before) and (CloudSessions.teamId eq teamId) }.singleOrNull()?.get(CloudSessions.createdAt)
+                ?: throw TeamFailure("invalid_cursor", 400, "Unknown session cursor.")
+        }
+        var condition: Op<Boolean> = CloudSessions.teamId eq teamId
+        query.owner?.let { owner -> condition = condition and (CloudSessions.ownerId eq owner) }
+        if (cursor != null) condition = condition and ((CloudSessions.createdAt less cursor) or ((CloudSessions.createdAt eq cursor) and (CloudSessions.id less query.beforeId!!)))
+        // One bounded page per state, each read in order from `cloud_session_team_state` (or `_owner_state`), merged here: with
+        // `state IN (…)` the optimizer would read every live session of the team and sort them. Only the columns the directory shows.
+        val columns = listOf(CloudSessions.id, CloudSessions.name, CloudSessions.ownerId, CloudSessions.createdAt, Members.username)
+        val rows = DIRECTORY_STATES.sortedBy { it.ordinal }.flatMap { state ->
+            CloudSessions.join(Members, JoinType.LEFT, CloudSessions.ownerId, Members.id).select(columns)
+                .where { condition and (CloudSessions.state eq state.wire) }
+                .orderBy(CloudSessions.createdAt to SortOrder.DESC, CloudSessions.id to SortOrder.DESC).limit(query.limit + 1).toList()
+        }.sortedWith(compareByDescending<ResultRow> { it[CloudSessions.createdAt] }.thenByDescending { it[CloudSessions.id] }).take(query.limit + 1)
+        val page = rows.take(query.limit).map {
+            CloudDirectoryEntry(it[CloudSessions.id], it[CloudSessions.name], it[CloudSessions.ownerId], it.getOrNull(Members.username), it[CloudSessions.createdAt])
+        }
+        CloudDirectoryPage(page, if (rows.size > query.limit) page.last().id else null)
+    }
+
     override suspend fun executions(teamId: String, sessionId: String): List<CloudExecution> = database.query {
         (CloudExecutions innerJoin CloudSessions).selectAll().where { (CloudSessions.id eq sessionId) and (CloudSessions.teamId eq teamId) }
             .orderBy(CloudExecutions.epoch to SortOrder.DESC).limit(RunnerChannelUseCase.EXECUTION_HISTORY_LIMIT).map(::readExecution)

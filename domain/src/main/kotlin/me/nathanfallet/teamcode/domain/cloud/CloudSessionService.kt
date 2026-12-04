@@ -303,6 +303,22 @@ class CloudSessionService(
         return store.list(principal.teamId, query.copy(owner = owner.takeUnless { it == "*" }))
     }
 
+    /**
+     * The team directory (`GET /cloud/sessions?scope=team`, docs/cloud-sessions.md "Team directory"): every member's sessions that
+     * run or are paused, so agents and people of the team can find a session and write to it. Any member reads it, whatever
+     * the access policy: it shows a session's id, name, owner and creation date and nothing else, and knowing an id opens no
+     * other route. [ownerReference] names one member by id or username; one nobody has lists nothing.
+     */
+    suspend fun directory(principal: Principal, ownerReference: String?, beforeId: String?, limit: Int): CloudDirectoryPage {
+        principal.requireCloudRead()
+        if (limit !in 1..50) throw TeamFailure("invalid_limit", 400, "Use a page size between 1 and 50.")
+        if (ownerReference != null && !CloudIdentifier.validMemberReference(ownerReference))
+            throw TeamFailure("invalid_query", 400, "Name the owner by member id or username.")
+        store.revalidate(principal)
+        val owner = ownerReference?.let { store.memberByReference(principal.teamId, it)?.id ?: return CloudDirectoryPage(emptyList(), null) }
+        return store.directory(principal.teamId, CloudDirectoryQuery(owner, beforeId, limit))
+    }
+
     suspend fun get(principal: Principal, id: String): CloudSession {
         principal.requireCloudRead()
         store.revalidate(principal)

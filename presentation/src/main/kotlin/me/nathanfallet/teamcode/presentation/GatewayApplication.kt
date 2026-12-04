@@ -266,7 +266,7 @@ fun Application.configureGateway(gateway: GatewayService, accessToken: String = 
                     (if (team != null && environment != null) listOf("team.environment.v1") else emptyList()) +
                     (if (team != null && cloudOn()) listOfNotNull<List<String>>(
                         if (cloudSessions?.acceptsInitialMessage == true) listOf("cloud.sessions.initial-message.v1") else null,
-                        if (cloudSessions != null && cloudAdmin != null) listOf("cloud.sessions.v1", "cloud.profiles.member.v1", "cloud.sessions.github-access.v1", "cloud.sessions.rename.v1") else null,
+                        if (cloudSessions != null && cloudAdmin != null) listOf("cloud.sessions.v1", "cloud.profiles.member.v1", "cloud.sessions.github-access.v1", "cloud.sessions.rename.v1", CloudSessionDirectory.CAPABILITY) else null,
                         // The picker needs the policy-filtered list, the change a conversation to reach a running agent.
                         if (cloudSessions?.changesModels == true && modelPolicies != null) listOf(CloudModels.FEATURE) else null,
                         if (cloudSessions?.changesEfforts == true) listOf(CloudEfforts.FEATURE) else null,

@@ -151,6 +151,25 @@ object RemotePermissionModes {
 @Serializable
 data class CloudSessionPageView(val sessions: List<CloudSessionView>, val nextBefore: String? = null)
 
+/**
+ * One session of the team directory, `GET /cloud/sessions?scope=team` ([CloudSessionDirectory.CAPABILITY]): a session of any
+ * member that is still running or paused, and only what lets an agent or a person find it and write to it. Nothing else
+ * of the session is in it, on purpose: no state, device, folder, transcript or todo. [ownerUsername] names the owner the way
+ * people speak of them; it is null only when the member row could not be read.
+ */
+@Serializable
+data class CloudSessionDirectoryEntryView(val id: String, val name: String, val ownerId: String, val ownerUsername: String? = null, val createdAt: Long)
+
+@Serializable
+data class CloudSessionDirectoryPageView(val sessions: List<CloudSessionDirectoryEntryView>, val nextBefore: String? = null)
+
+object CloudSessionDirectory {
+    /** The server lists the team's sessions with `GET /cloud/sessions?scope=team`. */
+    const val CAPABILITY = "cloud.sessions.directory.v1"
+    /** The value of `scope` that asks for the team directory; `own` (or no `scope`) keeps the caller's own sessions. */
+    const val TEAM_SCOPE = "team"
+}
+
 /** [kind]: the agent of a remote session (`claude` or `codex`); a cloud session takes its profile's agent. */
 @Serializable
 data class CloudAgentRequest(val model: String? = null, val effort: String? = null, val kind: String? = null)

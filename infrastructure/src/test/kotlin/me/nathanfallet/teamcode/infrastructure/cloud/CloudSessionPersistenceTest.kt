@@ -53,6 +53,7 @@ class CloudSessionPersistenceTest {
                 val profile = ra.admin.profiles(admin).single()
                 delegatedCreationAndIdempotency(ra, rb, admin, colleague, profile)
                 renaming(ra, rb, admin, colleague, profile)
+                teamDirectory(ra, rb, admin, colleague, profile)
                 cloudKeys(ra, rb, admin, colleague, profile)
                 val session = lifecycle(ra, rb, admin, colleague, profile)
                 concurrentResumeHasOneEpoch(ra, rb, admin, colleague, session)
@@ -113,6 +114,46 @@ class CloudSessionPersistenceTest {
         failure("invalid_cloud_settings") { ra.admin.saveSettings(admin, CloudSettings(pausedRetentionDays = 0)) }
         assertEquals(CloudSettings(), rb.admin.settings(admin))
         return updated
+    }
+
+    /** `?scope=team`: every member's live sessions, id, name, owner and creation only, keyset paged per state on both replicas. */
+    private suspend fun teamDirectory(ra: Replica, rb: Replica, admin: Principal, colleague: Principal, profile: CloudProfile) {
+        fun draft(name: String) = CloudSessionDraft(name, profile.id, null, null, null, emptyMap(), null)
+        val running = (ra.sessions.create(colleague, null, draft("Fix the quota race"), null) as CloudCreateOutcome.Created).session
+        val paused = (ra.sessions.create(colleague, null, draft("Review PR 284"), null) as CloudCreateOutcome.Created).session
+        val ended = (ra.sessions.create(colleague, null, draft("Old work"), null) as CloudCreateOutcome.Created).session
+        val failed = (ra.sessions.create(colleague, null, draft("Broken"), null) as CloudCreateOutcome.Created).session
+        val administrators = (ra.sessions.create(admin, null, draft("Release notes"), null) as CloudCreateOutcome.Created).session
+        ra.database.query {
+            CloudSessions.update({ CloudSessions.id eq paused.id }) { it[CloudSessions.state] = "paused" }
+            CloudSessions.update({ CloudSessions.id eq ended.id }) { it[CloudSessions.state] = "terminated" }
+            CloudSessions.update({ CloudSessions.id eq failed.id }) { it[CloudSessions.state] = "failed" }
+        }
+        val colleagues = rb.sessions.directory(admin, colleague.member.username, null, 50).sessions
+        assertTrue(colleagues.map { it.id }.containsAll(listOf(running.id, paused.id)), "An administrator sees a member's live sessions")
+        assertTrue(colleagues.none { it.id == ended.id || it.id == failed.id }, "Never ended or failed ones")
+        assertTrue(colleagues.all { it.ownerId == colleague.member.id && it.ownerUsername == colleague.member.username })
+        assertEquals(CloudDirectoryEntry(paused.id, "Review PR 284", colleague.member.id, colleague.member.username, paused.createdAt), colleagues.single { it.id == paused.id })
+        assertEquals(colleagues, rb.sessions.directory(admin, colleague.member.id, null, 50).sessions, "By id as by username")
+        assertTrue(ra.sessions.directory(colleague, admin.member.username, null, 50).sessions.any { it.id == administrators.id }, "A member sees another member's sessions")
+        assertEquals(emptyList(), ra.sessions.directory(colleague, "nobody-here", null, 50).sessions)
+        // Pages of one, alternating replicas, cover the whole directory once, newest first.
+        val whole = ra.sessions.directory(colleague, null, null, 50).sessions
+        val paged = mutableListOf<CloudDirectoryEntry>()
+        var cursor: String? = null
+        do {
+            val page = (if (paged.size % 2 == 0) ra else rb).sessions.directory(colleague, null, cursor, 1)
+            paged += page.sessions; cursor = page.nextBeforeId
+        } while (cursor != null)
+        assertEquals(whole, paged)
+        assertEquals(whole.sortedWith(compareByDescending<CloudDirectoryEntry> { it.createdAt }.thenByDescending { it.id }), whole)
+        assertTrue(whole.map { it.id }.containsAll(listOf(running.id, paused.id, administrators.id)))
+        failure("invalid_cursor") { ra.sessions.directory(colleague, null, "00000000-0000-4000-8000-000000000000", 10) }
+        failure("invalid_limit") { ra.sessions.directory(colleague, null, null, 51) }
+        // The other routes stay the owner's.
+        failure("not_found") { rb.sessions.get(colleague, administrators.id) }
+        for (session in listOf(running, paused, ended, failed)) ra.sessions.delete(colleague, null, session.id)
+        ra.sessions.delete(admin, null, administrators.id)
     }
 
     private suspend fun renaming(ra: Replica, rb: Replica, admin: Principal, colleague: Principal, profile: CloudProfile) {
@@ -370,8 +411,8 @@ class CloudSessionPersistenceTest {
         val page = ra.store.list(admin.teamId, CloudSessionQuery(owner = null, limit = 2))
         val next = ra.store.list(admin.teamId, CloudSessionQuery(owner = null, limit = 50, beforeId = page.nextBeforeId))
         assertTrue(next.sessions.none { it.id in page.sessions.map(CloudSession::id) })
-        // Includes the deleted session created by the `cloud:*` keys step and the two of the renaming step.
-        assertEquals(12, page.sessions.size + next.sessions.size) // 11 and the one created above the lifted cap
+        // Includes the deleted session created by the `cloud:*` keys step, the two of the renaming step and the five of the team directory step.
+        assertEquals(17, page.sessions.size + next.sessions.size) // 16 and the one created above the lifted cap
     }
 
     private suspend fun failureModesAndEarlyCheckpoint(ra: Replica, rb: Replica, admin: Principal, profile: CloudProfile) {

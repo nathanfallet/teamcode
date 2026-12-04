@@ -333,6 +333,26 @@ class TeamCodeClient(
         return response.body()
     }
     /**
+     * The team directory (`cloud.sessions.directory.v1`): every member's sessions that run or are paused, newest first, with their
+     * id, name, owner and creation date only. [owner] names one member by id or username.
+     */
+    suspend fun teamSessions(owner: String? = null, before: String? = null, limit: Int = 50): CloudSessionDirectoryPageView {
+        owner?.let { require(it.isNotBlank() && it.length <= 64) { "Invalid owner." } }
+        before?.let(::identifier)
+        require(limit in 1..50)
+        val response = http.request("$origin/api/v1/cloud/sessions") {
+            method = HttpMethod.Get; authenticate(); timeout { requestTimeoutMillis = 10_000 }
+            url {
+                parameters.append("scope", CloudSessionDirectory.TEAM_SCOPE)
+                owner?.let { parameters.append("owner", it) }
+                before?.let { parameters.append("before", it) }
+                parameters.append("limit", limit.toString())
+            }
+        }
+        checkResponse(response)
+        return response.body()
+    }
+    /**
      * [owner] is a member id or `all` (administrators); null lists the caller's own sessions. [kinds]: `cloud` and or
      * `remote`; empty lists cloud sessions only, as a server without remote sessions does.
      */
