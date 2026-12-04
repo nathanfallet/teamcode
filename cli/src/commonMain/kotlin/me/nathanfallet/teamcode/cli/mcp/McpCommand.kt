@@ -34,7 +34,7 @@ private val TOKEN_VARIABLES = listOf("TEAMCODE_MCP_TOKEN", "TEAMCODE_LOCAL_TOKEN
 
 class Mcp : SuspendingNoOpCliktCommand(name = "mcp") {
     override fun help(context: Context) = "MCP servers: the team's servers assigned to you, and the ones TeamCode runs beside an agent, over stdio."
-    init { subcommands(McpList(), ArtifactsMcpCommand(), WaitsMcpCommand(), WorkflowMcpCommand(), TodoMcpCommand(), MemoryMcpCommand()) }
+    init { subcommands(McpList(), ArtifactsMcpCommand(), WaitsMcpCommand(), WorkflowMcpCommand(), TodoMcpCommand(), MemoryMcpCommand(), SessionsMcpCommand()) }
 }
 
 /** One line of `teamcode mcp list`: the name agents see, the transport, and a hosted command's state. */
@@ -190,6 +190,29 @@ private class MemoryMcpCommand : SuspendingCliktCommand(name = "memory") {
         run?.let { if (!RunIdentifiers.isValid(it)) throw CliUserException("--run must be a run UUID.") }
         relayClient("TEAMCODE_MEMORY", run).use {
             val server = MemoryMcpServer(it, session)
+            while (true) {
+                val line = readlnOrNull() ?: break
+                if (line.isBlank()) continue
+                val answer = server.handle(line) ?: continue
+                print(answer + "\n")
+                flushStandardOutput()
+            }
+        }
+    }
+}
+
+private class SessionsMcpCommand : SuspendingCliktCommand(name = "sessions") {
+    override val hiddenFromHelp = true
+    private val session by option("--session", help = "The session the agent runs in.").required()
+    private val run by option("--run", help = "The agent run this server belongs to.")
+    private val starts by option("--starts", help = "The server lets a session start sessions: offer start_session.").flag()
+    override fun help(context: Context) = "The stdio MCP server a session's agent finds the team's sessions and writes to them with (list_sessions, send_message, " +
+        "list_devices, start_session). The launchers add it to Claude Code and Codex; it acts for its own session only."
+    override suspend fun run() {
+        if (!Regex("[a-zA-Z0-9-]{1,36}").matches(session)) throw CliUserException("--session must be a session id.")
+        run?.let { if (!RunIdentifiers.isValid(it)) throw CliUserException("--run must be a run UUID.") }
+        relayClient("TEAMCODE_SESSIONS", run).use {
+            val server = SessionsMcpServer(it, session, starts)
             while (true) {
                 val line = readlnOrNull() ?: break
                 if (line.isBlank()) continue

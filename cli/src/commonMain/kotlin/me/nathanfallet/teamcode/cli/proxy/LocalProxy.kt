@@ -42,6 +42,12 @@ fun Application.localProxy(client: TeamCodeClient, localToken: String, maximumBo
      * [client] holds. Null: those relays use [client], as under `teamcode run` and in a pod (whose [client] is already confined).
      */
     sessionClient: TeamCodeClient? = null,
+    /**
+     * Whether to relay the calls of `teamcode mcp sessions` (the team directory, messages to other sessions, the owner's devices,
+     * starting a session). Only with a credential confined to one session: [sessionClient], or a pod's [client]. Never with a
+     * member's login, which could create any session without the owner's approval.
+     */
+    sessionsRelay: Boolean = sessionClient != null,
     /** Receives the cause of a TeamCode refusal, once per cause for a while (see [RefusalNotices]). */
     report: ((String) -> Unit)? = null) {
     require(localToken.length >= 32) { "A local proxy token of at least 32 characters is required." }
@@ -74,6 +80,7 @@ fun Application.localProxy(client: TeamCodeClient, localToken: String, maximumBo
         workflowRelay(sessionClient ?: client, localToken, maximumBodyBytes)
         todoRelay(sessionClient ?: client, localToken, maximumBodyBytes)
         memoryRelay(sessionClient ?: client, localToken, maximumBodyBytes)
+        if (sessionsRelay) sessionsRelay(sessionClient ?: client, localToken, maximumBodyBytes)
         for (path in listOf("/v1/messages", "/v1/responses")) {
             for (mode in listOf("interactive", "background", "run")) {
                 val prefix = when (mode) { "background" -> "/_teamcode/workloads/background"; "run" -> "/_teamcode/runs/{runId}/{workload}"; else -> "" }
@@ -329,6 +336,44 @@ internal val MEMORY_RELAY_ROUTES: Map<HttpMethod, List<Regex>> = mapOf(
     HttpMethod.Delete to listOf(Regex("/api/v1/memory/$MEMORY_ID")),
 )
 
+/**
+ * The calls of `teamcode mcp sessions`, and nothing else: the team directory (`GET /cloud/sessions?scope=team`, never the caller's own
+ * sessions in full), a message to another session, the owner's devices with their folders and session counts, and a request to
+ * start a session, which the server turns into a question to the owner unless they approve the session's tool uses in advance.
+ * Reading, pausing, renaming or ending a session, its transcript and anything about a device beyond the list are absent.
+ */
+internal val SESSIONS_RELAY_ROUTES: Map<HttpMethod, List<Regex>> = mapOf(
+    HttpMethod.Get to listOf(Regex("/api/v1/cloud/sessions"), Regex("/api/v1/devices")),
+    HttpMethod.Post to listOf(Regex("/api/v1/cloud/sessions"), Regex("/api/v1/cloud/sessions/$WAIT_ID/agent-messages")),
+)
+
+/**
+ * The query strings [SESSIONS_RELAY_ROUTES] accept: the directory only with `scope=team` (and its owner, before and limit), the
+ * devices with `include` details only, and none on a write. Each parameter at most once.
+ */
+internal fun sessionsRelayQuery(method: HttpMethod, path: String, parameters: Parameters): Boolean {
+    if (parameters.names().any { parameters.getAll(it).orEmpty().size != 1 }) return false
+    return when {
+        method != HttpMethod.Get -> parameters.isEmpty()
+        path == "/api/v1/cloud/sessions" -> parameters["scope"] == me.nathanfallet.teamcode.api.models.CloudSessionDirectory.TEAM_SCOPE &&
+            parameters.names().all { it in setOf("scope", "owner", "before", "limit") }
+        path == "/api/v1/devices" -> parameters.names().all { it == "include" } &&
+            parameters["include"]?.split(',')?.all { it in me.nathanfallet.teamcode.api.models.DeviceDetails.includes } != false
+        else -> false
+    }
+}
+
+/** Relays the calls of `teamcode mcp sessions`, as [apiRelay] does, with the caller's `Idempotency-Key` (at most one). */
+private fun Routing.sessionsRelay(client: TeamCodeClient, localToken: String, maximumBodyBytes: Int) {
+    for (prefix in listOf("/api/v1/cloud/sessions", "/api/v1/devices"))
+        apiRelay(prefix, SESSIONS_RELAY_ROUTES, localToken, maximumBodyBytes, accepts = { headers ->
+            headers.getAll(me.nathanfallet.teamcode.api.models.CloudHeaders.IDEMPOTENCY_KEY).orEmpty().let { keys -> keys.size <= 1 && keys.all { IDEMPOTENCY_KEY.matches(it) } }
+        }, acceptsQuery = ::sessionsRelayQuery) { request ->
+            client.forwardSessions(request.method, request.path, request.query, request.body, request.contentType, request.runId,
+                request.headers[me.nathanfallet.teamcode.api.models.CloudHeaders.IDEMPOTENCY_KEY])
+        }
+}
+
 /** Relays the memory calls of `teamcode mcp memory`, as [apiRelay] does. */
 private fun Routing.memoryRelay(client: TeamCodeClient, localToken: String, maximumBodyBytes: Int) =
     apiRelay("/api/v1/memory", MEMORY_RELAY_ROUTES, localToken, maximumBodyBytes) { request ->
@@ -375,7 +420,8 @@ private class RelayedCall(val method: HttpMethod, val path: String, val query: S
  * [routes] is a `404` that never reaches the server; request headers [accepts] refuses are a `400`.
  */
 private fun Routing.apiRelay(prefix: String, routes: Map<HttpMethod, List<Regex>>, localToken: String, maximumBodyBytes: Int,
-    accepts: (Headers) -> Boolean = { true }, forward: suspend (RelayedCall) -> me.nathanfallet.teamcode.client.ArtifactRelayResponse) {
+    accepts: (Headers) -> Boolean = { true }, acceptsQuery: (HttpMethod, String, Parameters) -> Boolean = { _, _, _ -> true },
+    forward: suspend (RelayedCall) -> me.nathanfallet.teamcode.client.ArtifactRelayResponse) {
     for (pattern in listOf(prefix, "$prefix/{rest...}")) route(pattern) {
         install(io.ktor.server.http.HttpRequestLifecycle) { cancelCallOnClose = true }
         handle {
@@ -400,6 +446,10 @@ private fun Routing.apiRelay(prefix: String, routes: Map<HttpMethod, List<Regex>
             }
             if (!accepts(call.request.headers)) {
                 call.respondText("Invalid request header.", status = HttpStatusCode.BadRequest)
+                return@handle
+            }
+            if (!acceptsQuery(method, path, call.request.queryParameters)) {
+                call.respondText("This query is not relayed.", status = HttpStatusCode.BadRequest)
                 return@handle
             }
             val body = call.receiveChannel().readRemaining(maximumBodyBytes + 1L).readByteArray()

@@ -972,16 +972,24 @@ class CloudRoutesTest {
         val waitStore = StartWaits()
         val starts = SessionStarts(store, sessions, waitStore)
         val woken = mutableListOf<Pair<String, String>>()
-        val waits = WaitService(waitStore, object : WaitSessions {
+        val waitSessions = object : WaitSessions {
             override suspend fun authorize(actor: Principal, sessionId: String) = Unit
             override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) { woken += sessionId to text }
-        }, reaction = starts)
+        }
+        val waits = WaitService(waitStore, waitSessions, reaction = starts)
         val logins = team()
+        // The device list itself is not called here: only its presence counts for the session tools' capability.
+        val devices = java.lang.reflect.Proxy.newProxyInstance(DeviceService::class.java.classLoader, arrayOf(DeviceService::class.java)) { _, method, _ ->
+            if (method.name == "toString") "devices" else error("not called")
+        } as DeviceService
         application {
             configureGateway(gateway, team = logins, cloudSessions = sessions, cloudAdmin = CloudAdministrationService(Admin(), FakeCluster), waits = waits, sessionStarts = starts,
+                agentMessages = me.nathanfallet.teamcode.domain.waits.AgentMessageService(waitStore, waitSessions, waits), devices = devices,
                 deviceDaemons = DeviceDaemonChannel(DeviceDaemonUseCase(daemons, sleep = {}), sessions), publicOrigin = "http://localhost")
         }
-        assertTrue(CloudSessionStarts.CAPABILITY in Serialization.json.decodeFromString<Capabilities>(client.get("/api/v1/capabilities") { bearerAuth("colleague") }.bodyAsText()).features)
+        val features = Serialization.json.decodeFromString<Capabilities>(client.get("/api/v1/capabilities") { bearerAuth("colleague") }.bodyAsText()).features
+        assertTrue(CloudSessionStarts.CAPABILITY in features)
+        assertTrue(me.nathanfallet.teamcode.api.models.SessionsMcpApi.CAPABILITY in features, "the directory, agent messages and the devices: the session tools")
         suspend fun json(method: HttpMethod, path: String, token: String, body: String) = client.request(path) {
             this.method = method; bearerAuth(token); contentType(ContentType.Application.Json); setBody(body)
         }

@@ -223,7 +223,8 @@ internal class CloudRunner : SuspendingCliktCommand(name = "runner") {
             var lifeline: UnixConnection? = null
             var githubCli: GitHubCliRenewal? = null
             var githubCliJob: Job? = null
-            val proxy = proxyServer(inferenceClient, localToken, 0, upstreamReady = { inference.available() }) { echo(it, err = true) }
+            // The execution's credential is confined to this session: the proxy may relay the `teamcode_sessions` calls with it.
+            val proxy = proxyServer(inferenceClient, localToken, 0, upstreamReady = { inference.available() }, sessionsRelay = true) { echo(it, err = true) }
             try {
                 proxy.start(wait = false)
                 // Again after the proxy, whose engine installs its own handlers.

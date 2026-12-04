@@ -316,6 +316,20 @@ internal class HostAgentTools(
         }
     }
 
+    /**
+     * The session tools act with the credential confined to the session only ([relayClient]): with the member's login, the relay could
+     * create any session without the owner's approval, so a server without that credential gets none. The directory read is the probe.
+     */
+    override suspend fun sessions(): me.nathanfallet.teamcode.cli.launch.SessionsMcp? {
+        val session = sessionId ?: return null
+        val confined = relayClient ?: return null
+        if (!me.nathanfallet.teamcode.cli.launch.sessionsUsable(confined, features, report)) return null
+        return try { me.nathanfallet.teamcode.cli.launch.SessionsMcp(executable(), session, me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY in features) }
+        catch (error: CancellationException) { throw error } catch (_: Exception) {
+            report("The session tools could not be prepared; the agent starts without them."); null
+        }
+    }
+
     /** Likewise for the memory tools: the capability is enough, and they need no session. */
     override suspend fun memory(): MemoryMcp? {
         if (me.nathanfallet.teamcode.api.models.MemoryApi.CAPABILITY !in features) return null
