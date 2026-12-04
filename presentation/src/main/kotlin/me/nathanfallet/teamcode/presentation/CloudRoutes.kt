@@ -106,6 +106,7 @@ private val WORK_ROUTES = listOf(
     arrayOf("api", "v1", "cloud", "sessions", "*", "resume"),
     arrayOf("api", "v1", "cloud", "sessions", "*", "host"),
     arrayOf("api", "v1", "cloud", "sessions", "*", "messages"),
+    arrayOf("api", "v1", "cloud", "sessions", "*", "agent-messages"),
     arrayOf("api", "v1", "cloud", "sessions", "*", "files"),
     arrayOf("api", "v1", "cloud", "sessions", "*", "attachments"),
     arrayOf("api", "v1", "cloud", "sessions", "*", "transfer"),

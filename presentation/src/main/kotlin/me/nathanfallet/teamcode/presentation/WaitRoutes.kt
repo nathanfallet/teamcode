@@ -53,7 +53,7 @@ internal fun Wait.view(eventUrl: String? = null) = WaitView(
     id, source.wire, kind.wire, resolver.wire, status.wire, sessionId, sessionName, requestId, assigneeId, assigneeName, createdById, title, body,
     refs.map { WaitRefView(it.kind, it.id, it.url, it.title) }, fields.map { it.view() }, actions.map { WaitActionView(it.id, it.label, it.requires, it.style) },
     answer?.let { WaitAnswerView(it.action, it.values, it.authorId, it.answeredAt) }, createdAt, resolvedAt,
-    dueAt = timer?.dueAt?.takeIf { resolver == WaitResolver.TIME }, timeoutAt = timer?.dueAt?.takeIf { resolver == WaitResolver.EVENT },
+    dueAt = timer?.dueAt?.takeIf { resolver == WaitResolver.TIME }, timeoutAt = timer?.dueAt?.takeIf { resolver == WaitResolver.EVENT || resolver == WaitResolver.SESSION },
     eventSource = timer?.eventSource?.wire, onTimeout = timer?.onTimeout?.wire, resumeMessage = timer?.resumeMessage, eventUrl = eventUrl,
 )
 

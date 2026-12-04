@@ -31,7 +31,7 @@ private class WaitsList : SuspendingCliktCommand(name = "list") {
     private val all by option("--all", help = "Every status: same as --status all.").flag()
     private val status by option("--status", help = "open (the default), resolved, cancelled or all.").choice("open", "resolved", "cancelled", "all")
     private val assignee by option("--assignee", help = "all, or a member id: the team's or that member's waits; administrators only.")
-    private val resolver by option("--resolver", help = "human (the default: what waits for you), time, event (what the server resolves by itself: a delay, a CI) or all.").choice("human", "time", "event", "all")
+    private val resolver by option("--resolver", help = "human (the default: what waits for you), time, event (what the server resolves by itself: a delay, a CI), session (a message waiting for another session's reply) or all.").choice("human", "time", "event", "session", "all")
     private val before by option("--before", help = "The id the previous page ended with (printed when more exist).")
     private val limit by option("--limit", help = "At most this many rows: 1 to $MAX_LISTED_WAITS (50).").int().default(50)
     private val json by option("--json").flag()

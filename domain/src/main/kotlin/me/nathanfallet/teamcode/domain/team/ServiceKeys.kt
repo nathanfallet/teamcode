@@ -68,12 +68,19 @@ enum class ServiceScope(val wire: String) {
      */
     TODO_SESSION("todo:session"),
     /**
+     * Read the team's session directory and write to another session of the team as the one cloud session an execution
+     * credential was issued for (docs/cloud-sessions.md, "Messages between sessions"), and nothing else. Held by `tcex_`
+     * credentials only, exactly like [WAITS_SESSION]: a service key that carries it is refused wherever it is used. Not offered
+     * when creating a key.
+     */
+    SESSIONS_SESSION("sessions:session"),
+    /**
      * Read and write the owner's memory: the team's entries and the owner's own personal entries (docs/memory.md). Held by
      * execution credentials of the owner's sessions, and offered on a member's own key. An agent writes personal entries only.
      */
     MEMORY("memory"),
 }
-enum class CredentialAction { DISCOVERY, IDENTITY, LOGOUT, INFERENCE, USAGE_READ, GUIDANCE, SKILLS_READ, SKILLS_PUBLISH, HOOKS_READ, HOOKS_PUBLISH, MCP, CLOUD_READ, CLOUD_WRITE, WAITS_READ, WAITS_WRITE, WORKFLOW_DELIVER, TODO_READ, TODO_WRITE, TEAM_READ, TEAM_DIRECTORY, ARTIFACTS_READ, ARTIFACTS_WRITE, MEMORY, INTERACTIVE }
+enum class CredentialAction { DISCOVERY, IDENTITY, LOGOUT, INFERENCE, USAGE_READ, GUIDANCE, SKILLS_READ, SKILLS_PUBLISH, HOOKS_READ, HOOKS_PUBLISH, MCP, CLOUD_READ, CLOUD_WRITE, WAITS_READ, WAITS_WRITE, WORKFLOW_DELIVER, TODO_READ, TODO_WRITE, SESSIONS_READ, SESSIONS_WRITE, TEAM_READ, TEAM_DIRECTORY, ARTIFACTS_READ, ARTIFACTS_WRITE, MEMORY, INTERACTIVE }
 
 fun Principal.requireInteractive() {
     if (serviceScopes != null) throw TeamFailure("credential_scope", 403, "Sign in with an interactive account for this operation.")
@@ -153,6 +160,20 @@ fun Principal.requireTodoWrite() {
 val Principal.todoSessionOnly: Boolean
     get() = serviceScopes != null && ServiceScope.TODO_SESSION in serviceScopes &&
         serviceScopes.none { it == ServiceScope.CLOUD_READ || it == ServiceScope.CLOUD_WRITE || it == ServiceScope.ADMIN_CLOUD || it == ServiceScope.TEAM_READ }
+/** The session list route and the team directory: what reads the cloud ([requireCloudRead]), or an execution credential's `sessions:session`. */
+fun Principal.requireSessionsRead() {
+    requireReady()
+    if (serviceScopes != null && ServiceScope.SESSIONS_SESSION !in serviceScopes) requireCloudRead()
+}
+/** A message to another session: what writes the cloud ([requireCloudWrite]), or `sessions:session`, which the message service binds to its session. */
+fun Principal.requireSessionsWrite() {
+    requireReady()
+    if (serviceScopes != null && ServiceScope.SESSIONS_SESSION !in serviceScopes) requireCloudWrite()
+}
+/** An execution credential writing only as its own session: it holds `sessions:session` and no cloud scope of its own. */
+val Principal.sessionsSessionOnly: Boolean
+    get() = serviceScopes != null && ServiceScope.SESSIONS_SESSION in serviceScopes &&
+        serviceScopes.none { it == ServiceScope.CLOUD_READ || it == ServiceScope.CLOUD_WRITE || it == ServiceScope.ADMIN_CLOUD || it == ServiceScope.TEAM_READ }
 /** Artifact reads: an interactive login, or a key with `artifacts:read`, `artifacts:write` or `team:read`. */
 fun Principal.requireArtifactRead() {
     requireReady()
@@ -208,6 +229,8 @@ class AuthorizeCredentialUseCase {
             CredentialAction.WORKFLOW_DELIVER -> actor.requireWorkflowDeliver()
             CredentialAction.TODO_READ -> actor.requireTodoRead()
             CredentialAction.TODO_WRITE -> actor.requireTodoWrite()
+            CredentialAction.SESSIONS_READ -> actor.requireSessionsRead()
+            CredentialAction.SESSIONS_WRITE -> actor.requireSessionsWrite()
             CredentialAction.ARTIFACTS_READ -> actor.requireArtifactRead()
             CredentialAction.ARTIFACTS_WRITE -> actor.requireArtifactWrite()
             CredentialAction.MEMORY -> actor.requireMemory()

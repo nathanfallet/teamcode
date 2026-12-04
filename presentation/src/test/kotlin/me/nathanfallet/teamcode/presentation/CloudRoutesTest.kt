@@ -23,6 +23,8 @@ class CloudRoutesTest {
     private val colleague = Member("colleague-id", "colleague", Role.MEMBER, false, false)
 
     private inner class Store : CloudSessionStore {
+        /** `agent-execution` is the `tcex_` credential of one of the colleague's sessions. */
+        override suspend fun executionSession(tokenId: String) = "bound-session".takeIf { tokenId == "agent-execution" }
         val sessions = linkedMapOf<String, CloudSession>()
         val keys = mutableMapOf<String, Pair<String, String>>()
         var clock = 1_000L
@@ -112,6 +114,7 @@ class CloudRoutesTest {
             "admin-read-write" -> Principal(admin, "admin-read-write-key", "default", setOf(ServiceScope.TEAM_READ, ServiceScope.CLOUD_WRITE))
             // A cloud session's execution credential, given every scope to show the refusal does not depend on them.
             "pod" -> Principal(colleague, "pod-execution", "default", ServiceScope.entries.toSet())
+            "agent" -> Principal(colleague, "agent-execution", "default", setOf(ServiceScope.INFERENCE, ServiceScope.WAITS_SESSION, ServiceScope.SESSIONS_SESSION))
             else -> null
         }
     }
@@ -197,6 +200,10 @@ class CloudRoutesTest {
         assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/cloud/sessions?scope=everyone") { bearerAuth("colleague") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/cloud/sessions?scope=team&limit=51") { bearerAuth("colleague") }.status)
         assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/cloud/sessions?scope=team") { bearerAuth("service-admin") }.status, "A key without a cloud scope")
+        // A session's own credential reads the directory, so its agent finds the others; never the member's own list.
+        assertEquals(setOf(mine.id, theirs.id), Json.parseToJsonElement(client.get("/api/v1/cloud/sessions?scope=team") { bearerAuth("agent") }.bodyAsText())
+            .jsonObject.getValue("sessions").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }.toSet())
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/cloud/sessions") { bearerAuth("agent") }.status)
     }
 
     @Test fun sessionsRequireInteractiveCallersIdempotencyAndAdministratorDelegation() = testApplication {

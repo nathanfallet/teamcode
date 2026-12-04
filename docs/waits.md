@@ -53,7 +53,7 @@ An answer is refused with `400 invalid_answer` when it names an unknown action o
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/waits` | What waits for the caller; `?assignee=all` or `?assignee=<member>` for an administrator. `?resolver=` `human` (default), `time`, `event` or `all`; `?status=` `open` (default), `resolved`, `cancelled` or `all`; `?before=&limit=` (1–100, 50), newest first. The first page also carries the open permission requests and questions of the assignee's cloud sessions (`source: session`, at most 100), ahead of the stored waits |
+| `GET /api/v1/waits` | What waits for the caller; `?assignee=all` or `?assignee=<member>` for an administrator. `?resolver=` `human` (default), `time`, `event`, `session` or `all`; `?status=` `open` (default), `resolved`, `cancelled` or `all`; `?before=&limit=` (1–100, 50), newest first. The first page also carries the open permission requests and questions of the assignee's cloud sessions (`source: session`, at most 100), ahead of the stored waits |
 | `POST /api/v1/waits` | Ask (`{wait}`), `201`; `Idempotency-Key` returns the first wait (`200`, `Idempotency-Replayed: true`) |
 | `GET /api/v1/waits/{id}` | Read; a session's permission request is read by the session's identifier |
 | `POST /api/v1/waits/{id}/answer` | `{action, values}` |
@@ -75,7 +75,7 @@ Reads need an interactive login or a key with `cloud:read` (or a wider cloud sco
 ## CLI
 
 ```sh
-teamcode waits list [--all | --status open|resolved|cancelled|all] [--resolver human|time|event|all] [--assignee MEMBER|all] [--before ID] [--limit N] [--json]
+teamcode waits list [--all | --status open|resolved|cancelled|all] [--resolver human|time|event|session|all] [--assignee MEMBER|all] [--before ID] [--limit N] [--json]
 teamcode waits show ID [--json]
 teamcode waits answer ID [--action ACTION] [--set FIELD=VALUE]... [--set-json FIELD=JSON]... [--set-secret FIELD]... [--secret-stdin] [--json]
 teamcode waits cancel ID [--json]
@@ -199,13 +199,14 @@ The answer comes back as a message of the session, described in [Waking the sess
 
 ## Waits that resolve by themselves
 
-A `time` or `event` wait waits for nobody. The agent ends its turn, the session may be idle-paused (a pending timed wait is **not** background work), and the server wakes it through the same path as an answer. They are never in "Waiting for you" and never counted by its badge: `GET /waits` lists `resolver=human` unless `?resolver=time|event|all` is given, and the companion shows them in a separate "In progress" section below the open list.
+A `time` or `event` wait waits for nobody. The agent ends its turn, the session may be idle-paused (a pending timed wait is **not** background work), and the server wakes it through the same path as an answer. They are never in "Waiting for you" and never counted by its badge: `GET /waits` lists `resolver=human` unless `?resolver=time|event|session|all` is given, and the companion shows them in a separate "In progress" section below the open list.
 
 | Request field | Rules |
 | --- | --- |
 | `resolver` `time` | Exactly one of `at` (ISO-8601 UTC or epoch milliseconds, in the future, at most 30 days away) or `after` (seconds, 30 to 30 days). The wait resolves at that instant: `dueAt` |
 | `resolver` `event` | `source: webhook` (only value). `timeoutSeconds` (default 86,400, 30 to 604,800), `onTimeout`: `wake` (default: the agent is woken with "timed out") or `turn_failed` (the owner gets the human `turn_failed` wait and the agent is not woken). `timeoutAt` is the deadline |
-| both | `resumeMessage` optional (at most 2,000 characters) added to the wake message. No fields, actions or other assignee; the session's owner is the assignee. The cap of 20 open waits per session applies |
+| `resolver` `session` | Not created through `POST /waits`: a [message between sessions](cloud-sessions.md#messages-between-sessions) sent with `expectReply` opens it on the sending session. Its id is the message id; it resolves when the other session answers with `replyTo` (`action: replied`, values `text`, `messageId`, `fromSessionId`, `fromSessionName`, `fromUsername`, `expectsReply`), or times out after `timeoutSeconds` (`timeoutAt`). The wake message is the session message format, not the one below |
+| `time` and `event` | `resumeMessage` optional (at most 2,000 characters) added to the wake message. No fields, actions or other assignee; the session's owner is the assignee. The cap of 20 open waits per session applies |
 
 `kind` is `timed`. The creation response of an event wait carries `eventUrl` **once**: `POST <server>/api/v1/waits/{id}/event?token=wev_…` (or the secret in the `TeamCode-Wait-Token` header), with a JSON body of at most 16 KiB `{result, url?, note?}` (`result` is 1 to 64 characters, `success` for an empty body; `url` is https). The secret is 256 random bits, stored as a SHA-256 hash only and compared in constant time; no sign-in is needed; an unknown wait, a wrong secret and a wait no longer open all answer `404`; at most 30 calls a minute per wait and replica (`429 wait_event_rate_limit`). The relay of the agent never carries the event address: a CI calls the server directly.
 

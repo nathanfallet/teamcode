@@ -176,6 +176,8 @@ internal class ApiAccess(val public: Boolean, val keyScopes: List<String>?) {
                 CredentialAction.WORKFLOW_DELIVER -> listOf("cloud:write", "admin:cloud", "workflow:session")
                 CredentialAction.TODO_READ -> listOf("cloud:read", "cloud:write", "admin:cloud", "team:read", "todo:session")
                 CredentialAction.TODO_WRITE -> listOf("cloud:write", "admin:cloud", "todo:session")
+                CredentialAction.SESSIONS_READ -> listOf("cloud:read", "cloud:write", "admin:cloud", "team:read", "sessions:session")
+                CredentialAction.SESSIONS_WRITE -> listOf("cloud:write", "admin:cloud", "sessions:session")
                 CredentialAction.ARTIFACTS_READ -> listOf("artifacts:read", "artifacts:write", "team:read")
                 CredentialAction.ARTIFACTS_WRITE -> listOf("artifacts:write")
                 CredentialAction.MEMORY -> listOf("memory")

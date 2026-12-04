@@ -70,6 +70,7 @@ class ApiDocsTest {
             webhooks = me.nathanfallet.teamcode.domain.webhooks.WebhookService(stub(), stub()),
             automations = me.nathanfallet.teamcode.domain.automations.AutomationService(stub(), stub(), stub()),
             waits = me.nathanfallet.teamcode.domain.waits.WaitService(stub()),
+            agentMessages = me.nathanfallet.teamcode.domain.waits.AgentMessageService(stub(), stub(), me.nathanfallet.teamcode.domain.waits.WaitService(stub())),
             workflows = me.nathanfallet.teamcode.domain.workflows.WorkflowService(stub()),
             workflowRuns = me.nathanfallet.teamcode.domain.workflows.WorkflowRunService(stub()), todos = me.nathanfallet.teamcode.domain.todos.TodoService(stub()), memory = me.nathanfallet.teamcode.domain.memory.MemoryService(stub()), memoryCuration = me.nathanfallet.teamcode.domain.memory.MemoryCurationService(stub()),
             notifications = me.nathanfallet.teamcode.domain.notifications.NotificationService(stub(), listOf("push")),

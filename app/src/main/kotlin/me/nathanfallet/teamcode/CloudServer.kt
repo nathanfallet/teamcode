@@ -124,6 +124,11 @@ class CloudServer(
         override suspend fun authorize(actor: Principal, sessionId: String) = conversationService.authorizeWaitAnswer(actor, sessionId)
         override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) = conversationService.queueWaitAnswer(actor, sessionId, text, clientKey)
     }, context = me.nathanfallet.teamcode.domain.waits.WaitWakeContext { teamId, sessionId -> todos.wakeBlock(teamId, sessionId) })
+    /** Messages between sessions of the team, delivered like the answer to a wait (docs/cloud-sessions.md, "Messages between sessions"). */
+    val agentMessages = me.nathanfallet.teamcode.domain.waits.AgentMessageService(waitStore, object : WaitSessions {
+        override suspend fun authorize(actor: Principal, sessionId: String) = Unit
+        override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) = conversationService.queueWaitAnswer(actor, sessionId, text, clientKey)
+    }, waits)
     /** Saved workflow definitions; runs are a later piece of work (docs/workflows.md). */
     val workflows = WorkflowService(workflowStore)
     /** Starting, reading, cancelling and delivering into workflow runs; the engine below moves them on (docs/workflows.md). */

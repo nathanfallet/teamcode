@@ -54,7 +54,7 @@ class WaitService(private val store: WaitStore, private val sessions: WaitSessio
         val resolvers = when (resolver) {
             null -> setOf(WaitResolver.HUMAN)
             ALL -> null
-            else -> setOf(WaitResolver.parse(resolver) ?: throw TeamFailure("invalid_request", 400, "Use resolver human, time, event or all."))
+            else -> setOf(WaitResolver.parse(resolver) ?: throw TeamFailure("invalid_request", 400, "Use resolver human, time, event, session or all."))
         }
         val only = confined(actor)
         if (limit !in 1..MAX_PAGE) throw TeamFailure("invalid_request", 400, "Use a page size between 1 and $MAX_PAGE.")
@@ -127,7 +127,7 @@ class WaitService(private val store: WaitStore, private val sessions: WaitSessio
         actor.requireCloudWrite(); store.revalidate(actor)
         val wait = store.find(actor.teamId, id)?.takeIf { involved(actor, it) } ?: throw missing()
         if (wait.source != WaitSource.WAIT) throw TeamFailure("answer_through_session", 409, "Answer a permission request on its session.")
-        if (wait.resolver != WaitResolver.HUMAN) throw TeamFailure("resolves_by_itself", 409, "This wait waits for a time or an event, not for a person: it cannot be answered. Cancel it instead.")
+        if (wait.resolver != WaitResolver.HUMAN) throw TeamFailure("resolves_by_itself", 409, "This wait waits for a time, an event or another session's reply, not for a person: it cannot be answered. Cancel it instead.")
         if (wait.assigneeId != actor.member.id && !actor.administrator()) throw TeamFailure("wait_assignee_only", 403, "Only the person asked, or an administrator, answers.")
         if (wait.status != WaitStatus.OPEN) return repeated(actor, wait, action, values)
         WaitRules.checkAnswer(wait.fields, wait.actions, action, values)
@@ -223,7 +223,8 @@ class WaitService(private val store: WaitStore, private val sessions: WaitSessio
     suspend fun resolveDue(limit: Int = 50): Int {
         var resolved = 0
         for (due in store.dueWaits(limit)) {
-            val timeout = due.resolver == WaitResolver.EVENT
+            // An event wait or a message waiting for its reply that is due has timed out; a time wait has come.
+            val timeout = due.resolver == WaitResolver.EVENT || due.resolver == WaitResolver.SESSION
             val action = if (timeout) TIMED_OUT else TIME_REACHED
             val turnFailed = timeout && due.onTimeout == TimeoutAction.TURN_FAILED
             val change = store.resolve(due.id, ResolveCause.DUE, WaitResolution(action, emptyMap(), store.now()), openTurnFailed = turnFailed, wake = !turnFailed) ?: continue
@@ -238,7 +239,7 @@ class WaitService(private val store: WaitStore, private val sessions: WaitSessio
     }
 
     /** Queues the wake message of a wait the server resolved, as its session's owner would have written it, then clears the debt. Idempotent. */
-    private suspend fun deliver(wait: Wait) {
+    internal suspend fun deliver(wait: Wait) {
         val sessionId = wait.sessionId ?: return
         if (sessions != null) {
             val owner = store.member(wait.teamId, wait.assigneeId)?.takeUnless { it.disabled }

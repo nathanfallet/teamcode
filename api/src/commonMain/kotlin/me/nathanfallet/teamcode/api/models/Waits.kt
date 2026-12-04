@@ -22,8 +22,11 @@ object Waits {
      * `event` waits wait for nobody: the server resolves them and wakes the session (docs/waits.md).
      */
     val resolvers = listOf("human", "time", "event")
-    /** `GET /waits?resolver=`: one resolver, or `all`. Without it only `human` waits are listed, which is what "Waiting for you" shows. */
-    val resolverFilters = resolvers + "all"
+    /**
+     * `GET /waits?resolver=`: one resolver, `session` (a message waiting for another session's reply, which no request creates) or `all`.
+     * Without it only `human` waits are listed, which is what "Waiting for you" shows.
+     */
+    val resolverFilters = resolvers + "session" + "all"
     /** Where an `event` wait is signalled from. Only `webhook` in this version. */
     val eventSources = listOf("webhook")
     /** What an `event` wait does when nothing arrived in time: wake the agent with "timed out", or open a `turn_failed` wait for the owner. */
