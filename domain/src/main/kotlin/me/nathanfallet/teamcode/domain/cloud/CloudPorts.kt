@@ -58,6 +58,8 @@ interface CloudSessionStore {
     suspend fun insert(session: CloudSession, actor: CloudActor, idempotency: IdempotencyRequest?, retainedLimit: Int): CloudCreateOutcome
     suspend fun find(teamId: String, id: String): CloudSession?
     suspend fun list(teamId: String, query: CloudSessionQuery): CloudSessionPage
+    /** The cloud session an execution credential (`tcex_`) was issued for, or null for any other credential. A store that knows none says null. */
+    suspend fun executionSession(tokenId: String): String? = null
     /**
      * The team directory ([CloudDirectoryQuery]): the sessions in [DIRECTORY_STATES], of every kind, newest first. This default
      * pages through [list] and serves stores that keep few sessions; the SQL store reads the directory's own index.

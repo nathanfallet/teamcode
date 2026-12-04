@@ -333,6 +333,19 @@ class TeamCodeClient(
         return response.body()
     }
     /**
+     * Writes to session [sessionId] of the team (`cloud.sessions.agent-messages.v1`): the message reaches its agent as one from another
+     * agent, and wakes it when it is paused. [request] names the sending session for a member's own login; a session's credential is it.
+     */
+    suspend fun sendAgentMessage(sessionId: String, request: SendAgentMessageRequest): AgentMessageView {
+        identifier(sessionId)
+        val response = http.request("$origin/api/v1/cloud/sessions/$sessionId/agent-messages") {
+            method = HttpMethod.Post; contentType(ContentType.Application.Json); setBody(request); authenticate(); timeout { requestTimeoutMillis = 30_000 }
+        }
+        checkResponse(response)
+        return response.body()
+    }
+
+    /**
      * The team directory (`cloud.sessions.directory.v1`): every member's sessions that run or are paused, newest first, with their
      * id, name, owner and creation date only. [owner] names one member by id or username.
      */

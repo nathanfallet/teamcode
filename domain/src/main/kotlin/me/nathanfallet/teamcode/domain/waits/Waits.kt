@@ -13,7 +13,12 @@ enum class WaitKind(val wire: String) {
     companion object { fun parse(value: String) = entries.singleOrNull { it.wire == value } }
 }
 enum class WaitResolver(val wire: String) {
-    HUMAN("human"), TIME("time"), EVENT("event");
+    HUMAN("human"), TIME("time"), EVENT("event"),
+    /**
+     * The reply of another session to a message that expects one ([AgentMessageService]): the session that sent the message waits,
+     * the session it was sent to resolves it by replying, and the timeout resolves it otherwise. Never created by a request.
+     */
+    SESSION("session");
     companion object { fun parse(value: String) = entries.singleOrNull { it.wire == value } }
 }
 enum class EventSource(val wire: String) {
@@ -86,8 +91,24 @@ data class Wait(
     val timer: WaitTimer? = null,
 )
 
-/** The part of a cloud session a wait needs: who owns it and what to call it. */
-data class WaitSession(val id: String, val teamId: String, val ownerId: String, val name: String?, val agentKind: String = "", val local: Boolean = false)
+/**
+ * The part of a cloud session a wait needs: who owns it and what to call it. [state] and [desiredState] (their wire values) tell
+ * whether a message between sessions can still reach it; a store that does not read them leaves them empty.
+ */
+data class WaitSession(
+    val id: String, val teamId: String, val ownerId: String, val name: String?, val agentKind: String = "", val local: Boolean = false,
+    val state: String = "", val desiredState: String = "",
+)
+
+/**
+ * A message from one session to another, as the audit journal records it: who sent it ([senderSessionId], owned by [senderOwnerId],
+ * with [credentialId]), to which session ([targetSessionId] of [targetOwnerId]), its [messageId], the message it answers ([replyTo])
+ * and whether a reply is expected. Never the text.
+ */
+data class AgentMessageRecord(
+    val teamId: String, val messageId: String, val senderSessionId: String, val senderOwnerId: String, val credentialId: String,
+    val targetSessionId: String, val targetOwnerId: String, val replyTo: String?, val expectsReply: Boolean,
+)
 
 /**
  * A secret to keep for the session of the wait it answers: the variable it is delivered as ([envName], `TEAMCODE_WAIT_…`), the
@@ -134,8 +155,11 @@ data class DueWait(val id: String, val teamId: String, val resolver: WaitResolve
 /** What an event address needs to know before it trusts the caller: the stored hash of the secret, and whether the wait still listens. */
 data class EventTarget(val id: String, val tokenHash: String?, val listening: Boolean)
 
-/** Who or what closes a wait the server resolves: the clock (the wait must be due) or an event (the wait must be an open `event` wait). */
-enum class ResolveCause { DUE, EVENT }
+/**
+ * Who or what closes a wait the server resolves: the clock (the wait must be due), an event (the wait must be an open `event` wait)
+ * or another session's reply (the wait must be an open `session` wait).
+ */
+enum class ResolveCause { DUE, EVENT, REPLY }
 
 interface WaitStore {
     suspend fun now(): Long
@@ -187,6 +211,8 @@ interface WaitStore {
     /** Resolved waits whose wake message may not have been queued (a failure after [resolve]), oldest first. */
     suspend fun pendingWakes(limit: Int): List<Wait>
     suspend fun wakeDelivered(id: String)
+    /** Journals a message between sessions (`cloud.session.agent_message`), never its text. A store that cannot says so. */
+    suspend fun recordAgentMessage(record: AgentMessageRecord): Unit = throw UnsupportedOperationException("This store journals no messages between sessions.")
 
     /** See [WaitSecretSource.serve]. In one transaction, so two replicas never serve a one-time secret twice. Audits `wait.secret_consumed` by field id. */
     suspend fun serveSecrets(teamId: String, sessionId: String, ownerId: String): ServedSecrets

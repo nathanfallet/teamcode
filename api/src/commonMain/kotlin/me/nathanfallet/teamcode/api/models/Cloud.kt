@@ -163,6 +163,31 @@ data class CloudSessionDirectoryEntryView(val id: String, val name: String, val 
 @Serializable
 data class CloudSessionDirectoryPageView(val sessions: List<CloudSessionDirectoryEntryView>, val nextBefore: String? = null)
 
+/**
+ * `POST /cloud/sessions/{id}/agent-messages` ([AgentMessageApi.CAPABILITY]): a session writes to session `{id}` of the team, of any member.
+ * [fromSessionId] names the sending session for a member's login or key; a session's own credential is its session. [replyTo] is the
+ * `messageId` of the message this one answers; [expectReply] makes the sender wait for an answer (a `session` wait, [timeoutSeconds],
+ * one day by default). [clientMessageId] makes a retry send it once.
+ */
+@Serializable
+data class SendAgentMessageRequest(
+    val text: String, val fromSessionId: String? = null, val replyTo: String? = null, val expectReply: Boolean = false,
+    val timeoutSeconds: Long? = null, val clientMessageId: String? = null,
+)
+
+/**
+ * A message sent: [messageId] is what the other session answers with `replyTo`, [waitId] the sender's wait for that answer (null when
+ * none is expected), [repliedTo] the question this message answered and closed. [replyClosed]: it answered a question that had already
+ * closed (timed out or cancelled), so it was delivered as an ordinary message.
+ */
+@Serializable
+data class AgentMessageView(val messageId: String, val sessionId: String, val waitId: String? = null, val repliedTo: String? = null, val replyClosed: Boolean = false)
+
+object AgentMessageApi {
+    /** Sessions write to each other with `POST /cloud/sessions/{id}/agent-messages`. */
+    const val CAPABILITY = "cloud.sessions.agent-messages.v1"
+}
+
 object CloudSessionDirectory {
     /** The server lists the team's sessions with `GET /cloud/sessions?scope=team`. */
     const val CAPABILITY = "cloud.sessions.directory.v1"

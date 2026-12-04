@@ -64,7 +64,7 @@ object WaitRules {
         return when (definition.resolver) {
             WaitResolver.TIME -> schedule.at ?: (now + schedule.afterSeconds!! * 1000)
             WaitResolver.EVENT -> now + (schedule.timeoutSeconds ?: DEFAULT_TIMEOUT_SECONDS) * 1000
-            WaitResolver.HUMAN -> null
+            WaitResolver.HUMAN, WaitResolver.SESSION -> null
         }
     }
 

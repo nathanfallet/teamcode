@@ -118,6 +118,10 @@ class SqlCloudSessionStore(private val database: Database) : CloudSessionStore {
         CloudSessionPage(sessions, if (rows.size > query.limit) sessions.last().id else null)
     }
 
+    override suspend fun executionSession(tokenId: String): String? = database.query {
+        CloudInferenceCredentials.select(CloudInferenceCredentials.sessionId).where { CloudInferenceCredentials.tokenId eq tokenId }.singleOrNull()?.get(CloudInferenceCredentials.sessionId)
+    }
+
     override suspend fun directory(teamId: String, query: CloudDirectoryQuery): CloudDirectoryPage = database.query {
         val cursor = query.beforeId?.let { before ->
             CloudSessions.select(CloudSessions.createdAt).where { (CloudSessions.id eq before) and (CloudSessions.teamId eq teamId) }.singleOrNull()?.get(CloudSessions.createdAt)

@@ -69,7 +69,11 @@ object WaitFixtures {
         var turnFailedOpened = 0
         override suspend fun resolve(id: String, cause: ResolveCause, resolution: WaitResolution, openTurnFailed: Boolean, wake: Boolean): WaitChange? {
             val wait = waits[id] ?: return null
-            val eligible = wait.status == WaitStatus.OPEN && wait.resolver != WaitResolver.HUMAN && (cause == ResolveCause.EVENT || wait.timer!!.dueAt <= clock)
+            val eligible = wait.status == WaitStatus.OPEN && when (cause) {
+                ResolveCause.DUE -> wait.resolver != WaitResolver.HUMAN && wait.timer!!.dueAt <= clock
+                ResolveCause.EVENT -> wait.resolver == WaitResolver.EVENT
+                ResolveCause.REPLY -> wait.resolver == WaitResolver.SESSION
+            }
             if (!eligible) return WaitChange(wait, false)
             audit += "wait.${resolution.action}:$id"
             if (openTurnFailed) turnFailedOpened++
@@ -78,6 +82,8 @@ object WaitFixtures {
         }
         override suspend fun pendingWakes(limit: Int) = owed.mapNotNull { waits[it] }.take(limit)
         override suspend fun wakeDelivered(id: String) { owed -= id }
+        val agentMessages = mutableListOf<AgentMessageRecord>()
+        override suspend fun recordAgentMessage(record: AgentMessageRecord) { agentMessages += record; audit += "cloud.session.agent_message:${record.messageId}" }
         override suspend fun cancel(actor: Principal, id: String, at: Long): WaitChange {
             val wait = waits.getValue(id)
             if (wait.status != WaitStatus.OPEN) return WaitChange(wait, false)

@@ -32,9 +32,10 @@ class SqlWaitStore(private val database: Database, private val cipher: Credentia
         CloudInferenceCredentials.select(CloudInferenceCredentials.sessionId).where { CloudInferenceCredentials.tokenId eq tokenId }.singleOrNull()?.get(CloudInferenceCredentials.sessionId)
     }
     override suspend fun session(teamId: String, sessionId: String): WaitSession? = database.query {
-        CloudSessions.select(CloudSessions.id, CloudSessions.teamId, CloudSessions.ownerId, CloudSessions.name, CloudSessions.agentKind, CloudSessions.kind)
+        CloudSessions.select(CloudSessions.id, CloudSessions.teamId, CloudSessions.ownerId, CloudSessions.name, CloudSessions.agentKind, CloudSessions.kind, CloudSessions.state, CloudSessions.desiredState)
             .where { (CloudSessions.id eq sessionId) and (CloudSessions.teamId eq teamId) }.singleOrNull()
-            ?.let { WaitSession(it[CloudSessions.id], it[CloudSessions.teamId], it[CloudSessions.ownerId], it[CloudSessions.name], it[CloudSessions.agentKind], it[CloudSessions.kind] == CloudSessionKind.LOCAL.wire) }
+            ?.let { WaitSession(it[CloudSessions.id], it[CloudSessions.teamId], it[CloudSessions.ownerId], it[CloudSessions.name], it[CloudSessions.agentKind], it[CloudSessions.kind] == CloudSessionKind.LOCAL.wire,
+                it[CloudSessions.state], it[CloudSessions.desiredState]) }
     }
 
     override suspend fun create(actor: Principal, wait: Wait, idempotencyKey: String?, limit: Int): WaitChange = database.query {
@@ -234,7 +235,11 @@ class SqlWaitStore(private val database: Database, private val cipher: Credentia
         val now = nowMillis()
         // One conditional update closes the wait: of two replicas, or of an event and the timeout, exactly one changes the row.
         val condition: Op<Boolean> = (Waits.id eq id) and (Waits.status eq WaitStatus.OPEN.wire) and
-            if (cause == ResolveCause.DUE) (Waits.dueAt lessEq now) and (Waits.resolver inList listOf(WaitResolver.TIME.wire, WaitResolver.EVENT.wire)) else (Waits.resolver eq WaitResolver.EVENT.wire)
+            when (cause) {
+                ResolveCause.DUE -> (Waits.dueAt lessEq now) and (Waits.resolver inList listOf(WaitResolver.TIME.wire, WaitResolver.EVENT.wire, WaitResolver.SESSION.wire))
+                ResolveCause.EVENT -> Waits.resolver eq WaitResolver.EVENT.wire
+                ResolveCause.REPLY -> Waits.resolver eq WaitResolver.SESSION.wire
+            }
         val changed = Waits.update({ condition }) {
             it[status] = WaitStatus.RESOLVED.wire; it[answerAction] = resolution.action; it[answerValues] = JsonObject(resolution.values).toString()
             it[answerAuthorId] = null; it[resolvedAt] = resolution.at; it[wakePending] = wake
@@ -259,6 +264,17 @@ class SqlWaitStore(private val database: Database, private val cipher: Credentia
         val rows = Waits.selectAll().where { (Waits.wakePending eq true) and (Waits.resolvedAt lessEq before) }.orderBy(Waits.resolvedAt to SortOrder.ASC).limit(limit).toList()
         val names = names(rows.map { it[Waits.assigneeId] }.toSet(), rows.map { it[Waits.sessionId] }.toSet())
         rows.map { wait(it, names) }
+    }
+
+    override suspend fun recordAgentMessage(record: AgentMessageRecord) {
+        database.query {
+            // Who sent it and from which session, to which session and whose; never the text.
+            audit(record.teamId, record.senderOwnerId, "cloud.session.agent_message", record.targetSessionId, record.senderOwnerId, record.credentialId,
+                related = record.targetOwnerId.takeIf { it != record.senderOwnerId }, details = buildJsonObject {
+                    put("messageId", record.messageId); put("fromSessionId", record.senderSessionId); put("expectsReply", record.expectsReply)
+                    record.replyTo?.let { put("replyTo", it) }
+                }.toString())
+        }
     }
 
     override suspend fun wakeDelivered(id: String) { database.query { Waits.update({ (Waits.id eq id) and (Waits.wakePending eq true) }) { it[wakePending] = false } } }

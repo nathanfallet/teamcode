@@ -63,6 +63,7 @@ object WaitMessages {
      * is the agent's own note to itself.
      */
     fun resolved(wait: Wait): String {
+        if (wait.resolver == WaitResolver.SESSION) return AgentMessages.resolved(wait)
         val answer = requireNotNull(wait.answer) { "A wait without an answer has no message." }
         val text = buildString {
             append(PREFIX).append(' ').append(line(wait.title)).append('\n')

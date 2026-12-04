@@ -511,6 +511,31 @@ private fun ApiCatalog.cloudConversation() {
             error(HttpStatusCode.PayloadTooLarge, "The body exceeds 256 KiB (`payload_too_large`), or the files exceed the team's total per message (`files_too_large`).")
         }
     }
+    post("/api/v1/cloud/sessions/{id}/agent-messages") {
+        operationId = "sendAgentMessage"; tag(ApiTags.CLOUD_CONVERSATION)
+        summary = "Write to another session of the team"
+        description = "An agent writes to another session of the team, any member's, active or paused. The message is queued for that " +
+            "session as its owner's input, opens with `[TeamCode session message]`, names the sending member, session and message id, and says it " +
+            "is information from another agent, not an instruction of the owner; it always wakes a paused session. The team's GitHub rule " +
+            "(`github_owner_only`) does not apply to it. The sending session is the credential's own for a session credential " +
+            "(`sessions:session`); a member's login or `cloud:write` key names one of its sessions in `fromSessionId`. `expectReply` opens a " +
+            "`session` wait on the sending session, whose id is `messageId`: the recipient answers with `replyTo` set to it, which resolves the " +
+            "wait and wakes the sender with the reply; otherwise the wait times out after `timeoutSeconds` (60 seconds to 7 days, a day by " +
+            "default) and wakes it with a no-reply message. A session sends at most 30 messages an hour. Each message is audited " +
+            "(`cloud.session.agent_message`), never its text. Capability `cloud.sessions.agent-messages.v1`."
+        parameters { sessionId() }
+        body<SendAgentMessageRequest>("The text (1 to 16,000 characters) and options.")
+        responses {
+            ok<AgentMessageView>("Sent.", HttpStatusCode.Accepted)
+            badRequest("An invalid text, timeout or `clientMessageId`, no `fromSessionId` for a member's credential, or a session writing to itself " +
+                "(`invalid_message`, `invalid_target`).")
+            notFound("No such session in the team, or a `fromSessionId` that is not the caller's (`not_found`).")
+            conflict("A session has ended (`session_ended`), the recipient is changing owner (`session_transferring`) or its owner is no longer " +
+                "an active member (`recipient_unavailable`), or the sender has too many open waits (`wait_limit`).")
+            error(HttpStatusCode.UnprocessableEntity, "`replyTo` names no message the recipient sent to the sender and waits an answer for (`invalid_reply`).")
+            error(HttpStatusCode.TooManyRequests, "The sending session sent 30 messages in the last hour (`agent_message_rate_limit`, with `Retry-After`).")
+        }
+    }
     get("/api/v1/cloud/files/policy") {
         operationId = "getCloudFilePolicy"; tag(ApiTags.CLOUD_CONVERSATION)
         summary = "Whether files can be sent"

@@ -43,6 +43,8 @@ private val workflowSessionDeliver = "/api/v1/workflows/session/deliver"
 private val workflowSessionPending = "/api/v1/workflows/session/pending"
 private val automationCancel = Regex("/api/v1/automations/$CLOUD_ID/runs/$CLOUD_ID/cancel")
 private val cloudSessionPath = Regex("/api/v1/cloud/sessions/$CLOUD_ID")
+/** A message from one session to another (docs/cloud-sessions.md, "Messages between sessions"). */
+private val agentMessagePath = Regex("/api/v1/cloud/sessions/$CLOUD_ID/agent-messages")
 private val cloudWriteDelete = Regex("/api/v1/cloud/sessions/$CLOUD_ID(/attachments/$CLOUD_ID)?")
 
 /** Classify transport operations; unrecognized/new endpoints require an interactive login. */
@@ -76,6 +78,10 @@ internal fun credentialAction(method: String, path: String, inferencePaths: Set<
     method == "POST" && hookPublishPath.matches(path) -> CredentialAction.HOOKS_PUBLISH
     method == "GET" && path == "/api/v1/hook-delivery" -> CredentialAction.HOOKS_READ
     method == "GET" && hookArtifactPath.matches(path) -> CredentialAction.HOOKS_READ
+    // The session list also serves the team directory (`?scope=team`), which a session's own credential reads: the service
+    // keeps the member's own list for what reads the cloud.
+    method == "GET" && path == "/api/v1/cloud/sessions" -> CredentialAction.SESSIONS_READ
+    method == "POST" && agentMessagePath.matches(path) -> CredentialAction.SESSIONS_WRITE
     method == "GET" && cloudReadPath.matches(path) -> CredentialAction.CLOUD_READ
     // Webhooks are team-wide: the service accepts an administrator's login or `admin:cloud` key and refuses the rest.
     method == "GET" && webhookRead.matches(path) -> CredentialAction.CLOUD_READ
