@@ -151,7 +151,8 @@ class ApiDocsTest {
         assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList<String>())), security("DELETE /api/v1/skills/{name}/pin"))
         assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList<String>())), security("GET /api/v1/members"))
         assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList()), mapOf(SERVICE_KEY_SCHEME to emptyList<String>())), security("GET /api/v1/auth/me"))
-        assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList()), mapOf(SERVICE_KEY_SCHEME to listOf("cloud:write")), mapOf(SERVICE_KEY_SCHEME to listOf("admin:cloud"))),
+        // A session's own credential asks to start a session for its owner.
+        assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList()), mapOf(SERVICE_KEY_SCHEME to listOf("cloud:write")), mapOf(SERVICE_KEY_SCHEME to listOf("admin:cloud")), mapOf(SERVICE_KEY_SCHEME to listOf("sessions:session"))),
             security("POST /api/v1/cloud/sessions"))
         assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList()), mapOf(SERVICE_KEY_SCHEME to listOf("mcp"))), security("POST /mcp/{server}"))
         assertEquals(listOf(mapOf(SESSION_SCHEME to emptyList()), mapOf(SERVICE_KEY_SCHEME to listOf("cloud:write")), mapOf(SERVICE_KEY_SCHEME to listOf("admin:cloud")), mapOf(SERVICE_KEY_SCHEME to listOf("workflow:session"))),

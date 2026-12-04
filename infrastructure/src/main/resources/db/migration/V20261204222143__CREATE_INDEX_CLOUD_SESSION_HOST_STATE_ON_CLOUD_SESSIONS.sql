@@ -1,0 +1,1 @@
+CREATE INDEX cloud_session_host_state ON cloud_sessions (host_device_id, `state`);

@@ -223,9 +223,51 @@ class DeviceDaemonPersistenceTest {
         assertEquals(false, devices.devices(phone).single { it.id == laptopId }.daemon?.online)
         failure("device_offline") { sessions.createRemote(phone, null, draft(), null) }
 
+        deviceDetails(a, sessionStore, devices, laptop, desktop, phone, admin, key, laptopId)
+
         // Removing the device removes its folders with it.
         devices.revokeDevice(phone, laptopId)
         assertEquals(0L, a.query { DeviceFolders.selectAll().where { DeviceFolders.deviceId eq laptopId }.count() })
+    }
+
+    /** `devices.details.v1`: folders and hosted session counts for all of a member's devices, and a session's own credential reading them. */
+    private suspend fun deviceDetails(a: Database, sessionStore: SqlCloudSessionStore, devices: SqlDeviceService, laptop: Principal, desktop: Principal, phone: Principal,
+                                      admin: Principal, key: Principal, laptopId: String) {
+        // The device list with its details: the folders and the hosted sessions of every device, read at once; ended ones not counted.
+        val hosted = a.query { CloudSessions.select(CloudSessions.id).where { CloudSessions.hostDeviceId eq laptopId }.orderBy(CloudSessions.createdAt to SortOrder.ASC).map { it[CloudSessions.id] } }
+        assertTrue(hosted.size >= 3, "the scenario left sessions on the laptop")
+        a.query {
+            CloudSessions.update({ CloudSessions.hostDeviceId eq laptopId }) { it[state] = TERMINATED.wire }
+            CloudSessions.update({ CloudSessions.id eq hosted[0] }) { it[state] = ACTIVE.wire }
+            CloudSessions.update({ CloudSessions.id eq hosted[1] }) { it[state] = PAUSED.wire }
+            CloudSessions.update({ CloudSessions.id eq hosted[2] }) { it[state] = TRANSFERRING.wire }
+        }
+        val detailed = devices.devices(phone, phone.member.id, setOf(DeviceDetail.FOLDERS, DeviceDetail.SESSIONS)).associateBy { it.id }
+        assertEquals(listOf("teamcode", "api"), detailed.getValue(laptopId).folders!!.map { it.id })
+        assertEquals("~/work/api", detailed.getValue(laptopId).folders!!.last().label)
+        assertEquals(HostedSessions(running = 1, paused = 1), detailed.getValue(laptopId).hostedSessions)
+        val desktopId = sessionStore.deviceOf(desktop)!!
+        assertEquals(listOf("api"), detailed.getValue(desktopId).folders!!.map { it.id })
+        assertEquals(emptyList(), detailed.values.single { it.name == "Phone" }.folders, "a device that published nothing")
+        assertEquals(HostedSessions(0, 0), detailed.values.single { it.name == "Phone" }.hostedSessions)
+        assertNull(devices.devices(phone).first().folders, "details only on request")
+        // A session's own credential lists its owner's devices, marking the one the session runs on; nothing of another member.
+        val tokenId = java.util.UUID.randomUUID().toString()
+        a.query {
+            val now = nowMillis()
+            Tokens.insert {
+                it[id] = tokenId; it[memberId] = laptop.member.id; it[tokenHash] = "execution-hash-$tokenId"; it[device] = "remote session"; it[deviceId] = null
+                it[createdAt] = now; it[expiresAt] = now + 3_600_000; it[serviceScopes] = "[\"sessions:session\"]"
+            }
+            CloudInferenceCredentials.insert { it[CloudInferenceCredentials.tokenId] = tokenId; it[sessionId] = hosted[0]; it[epoch] = 1; it[teamId] = laptop.teamId; it[createdAt] = now; it[expiresAt] = now + 3_600_000 }
+        }
+        val agent = laptop.copy(tokenId = tokenId, serviceScopes = setOf(ServiceScope.SESSIONS_SESSION))
+        val seen = devices.devices(agent, agent.member.id, setOf(DeviceDetail.SESSIONS))
+        assertEquals(detailed.keys, seen.map { it.id }.toSet())
+        assertEquals(listOf(laptopId), seen.filter { it.current }.map { it.id })
+        failure("not_found") { devices.devices(agent, admin.member.id) }
+        failure("credential_scope") { devices.devices(key, key.member.id) }
+        failure("credential_scope") { devices.devices(agent.copy(tokenId = tokenId, serviceScopes = setOf(ServiceScope.SESSIONS_SESSION, ServiceScope.CLOUD_READ))) }
     }
 
     /** `cloud.sessions.remote.resume.v1`, on the scenario's laptop: listings relayed through the database, and a session continuing one. */

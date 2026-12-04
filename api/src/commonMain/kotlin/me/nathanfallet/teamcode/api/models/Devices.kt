@@ -12,7 +12,21 @@ data class DeviceView(
     val daemon: DaemonPresenceView? = null,
     /** The installation registered for push notifications. */
     val push: Boolean = false,
+    /** With `?include=folders` ([DeviceDetails.CAPABILITY]): the folders its daemon published. */
+    val folders: List<DeviceFolderView>? = null,
+    /** With `?include=sessions`: the sessions it hosts, running (any live state but paused) and paused. */
+    val sessions: HostedSessionsView? = null,
 )
+@Serializable
+data class HostedSessionsView(val running: Int, val paused: Int)
+object DeviceDetails {
+    /**
+     * `GET /devices?include=folders,sessions` adds each device's published folders and hosted session counts, and a session's own
+     * credential (`sessions:session`) lists its owner's devices, `current` marking the one it runs on.
+     */
+    const val CAPABILITY = "devices.details.v1"
+    val includes = listOf("folders", "sessions")
+}
 /**
  * [online]: the daemon polled less than a minute ago; only an online device accepts a session started from elsewhere.
  * [features]: what the daemon announced at its last poll ([DaemonFeatures]); empty for a daemon older than them.

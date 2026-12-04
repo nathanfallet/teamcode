@@ -31,15 +31,44 @@ internal fun registerDevice(c: JdbcTransaction, member: Member, installation: St
 
 /** Devices identify logical installations. Every allowance remains scoped to the member. */
 class SqlDeviceService(private val database: Database) : DeviceService {
-    override suspend fun devices(actor: Principal, memberId: String): List<Device> = database.query {
-        requireActor(this, actor); requireMember(actor, memberId)
+    override suspend fun devices(actor: Principal, memberId: String, include: Set<DeviceDetail>): List<Device> = database.query {
+        // A session's own credential reads its owner's devices only; the device it runs on is its current one.
+        val sessionDevice = if (actor.sessionsSessionOnly) {
+            requireCurrent(this, actor)
+            if (memberId != actor.member.id) throw missing()
+            val bound = CloudInferenceCredentials.select(CloudInferenceCredentials.sessionId).where { CloudInferenceCredentials.tokenId eq actor.tokenId }.singleOrNull()
+                ?.get(CloudInferenceCredentials.sessionId) ?: throw TeamFailure("credential_scope", 403, "This credential is not bound to a session.")
+            CloudSessions.select(CloudSessions.hostDeviceId).where { CloudSessions.id eq bound }.singleOrNull()?.get(CloudSessions.hostDeviceId)
+        } else { requireActor(this, actor); requireMember(actor, memberId); null }
         val now = nowMillis()
         val sessions = sessionRows(memberId, now)
-        val current = sessions.find { it[Tokens.id] == actor.tokenId }?.get(Tokens.deviceId)
-        Devices.selectAll().where { Devices.memberId eq memberId }.orderBy(Devices.lastLoginAt to SortOrder.DESC, Devices.id to SortOrder.ASC)
+        val current = if (actor.sessionsSessionOnly) sessionDevice else sessions.find { it[Tokens.id] == actor.tokenId }?.get(Tokens.deviceId)
+        val devices = Devices.selectAll().where { Devices.memberId eq memberId }.orderBy(Devices.lastLoginAt to SortOrder.DESC, Devices.id to SortOrder.ASC)
             .limit(DeviceService.DEVICE_LIMIT.toInt()).map { row ->
-                row.device(sessions.count { it[Tokens.deviceId] == row[Devices.id] }, current == row[Devices.id], now)
+                row.device(sessions.count { it[Tokens.deviceId] == row[Devices.id] }, current != null && current == row[Devices.id], now)
             }
+        if (devices.isEmpty() || include.isEmpty()) return@query devices
+        val ids = devices.map { it.id }
+        // Everything for all the devices at once: one read of their folders, one grouped count of their sessions.
+        val folders = if (DeviceDetail.FOLDERS in include) DeviceFolders.selectAll().where { DeviceFolders.deviceId inList ids }
+            .orderBy(DeviceFolders.deviceId to SortOrder.ASC, DeviceFolders.position to SortOrder.ASC).limit(ids.size * DeviceDaemonRules.MAX_FOLDERS)
+            .groupBy({ it[DeviceFolders.deviceId] }, { DeviceFolder(it[DeviceFolders.folderId], it[DeviceFolders.name], it[DeviceFolders.label]) }) else null
+        val counts = if (DeviceDetail.SESSIONS in include) {
+            val count = CloudSessions.id.count()
+            CloudSessions.select(CloudSessions.hostDeviceId, CloudSessions.state, count)
+                .where { (CloudSessions.hostDeviceId inList ids) and (CloudSessions.state inList HOSTED_STATES) }
+                .groupBy(CloudSessions.hostDeviceId, CloudSessions.state)
+                .groupBy({ it[CloudSessions.hostDeviceId]!! }, { it[CloudSessions.state] to it[count].toInt() })
+        } else null
+        devices.map { device ->
+            device.copy(
+                folders = folders?.let { it[device.id].orEmpty() },
+                hostedSessions = counts?.let { byDevice ->
+                    val states = byDevice[device.id].orEmpty()
+                    HostedSessions(states.filter { it.first != PAUSED }.sumOf { it.second }, states.filter { it.first == PAUSED }.sumOf { it.second })
+                },
+            )
+        }
     }
     override suspend fun sessions(actor: Principal, memberId: String): List<MemberSession> = database.query {
         requireActor(this, actor); requireMember(actor, memberId)
@@ -112,4 +141,10 @@ class SqlDeviceService(private val database: Database) : DeviceService {
         get(Devices.platform), get(Devices.osVersion), DaemonPresence.of(get(Devices.daemonSeenAt), get(Devices.daemonVersion), now,
             get(Devices.daemonFeatures)?.split(',')?.filter { it.isNotBlank() }.orEmpty()), push = get(Devices.pushToken) != null)
     private fun missing() = TeamFailure("not_found", 404, "Device or session not found.")
+
+    private companion object {
+        const val PAUSED = "paused"
+        /** The sessions a device counts: every live state; never ended, failed or being transferred. */
+        val HOSTED_STATES = listOf("creating", "preparing", "ready", "active", "pausing", "paused", "resuming")
+    }
 }

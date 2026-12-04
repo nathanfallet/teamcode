@@ -200,6 +200,8 @@ object CloudSessions : Table("cloud_sessions") {
         index("cloud_session_cluster_waiting", false, clusterId, waitingSince)
         // The daemon's queue: a device's sessions waiting for their host, oldest request first.
         index("cloud_session_host_waiting", false, hostDeviceId, phase, desiredState, updatedAt)
+        // The sessions each device of a member hosts, counted by state for the device list (`?include=sessions`).
+        index("cloud_session_host_state", false, hostDeviceId, state)
     }
 }
 object CloudSessionLabels : Table("cloud_session_labels") {

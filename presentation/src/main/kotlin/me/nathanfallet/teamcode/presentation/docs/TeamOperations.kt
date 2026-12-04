@@ -144,9 +144,14 @@ internal fun ApiCatalog.teamOperations() {
         get("/api/v1$prefix/devices") {
             operationId = if (member) "listMemberDevices" else "listDevices"; tag(ApiTags.DEVICES)
             summary = "List $whose devices"
-            description = "The CLI installations that signed in, with their active session count." +
-                if (member) " Administrators only." else ""
-            if (member) parameters { pathId("memberId", "The member's identifier.") }
+            description = "The CLI installations that signed in, with their active session count. With `include=folders,sessions` " +
+                "(`devices.details.v1`), each device also carries the folders its daemon published and the sessions it hosts, running and " +
+                "paused, read for all the devices at once." + (if (member) " Administrators only." else " A session's own credential " +
+                "(`sessions:session`) lists its owner's devices, `current` marking the one the session runs on (none for a cloud session).")
+            parameters {
+                if (member) pathId("memberId", "The member's identifier.")
+                queryText("include", "Comma-separated: `folders`, `sessions`.")
+            }
             responses { ok<List<DeviceView>>("The devices.") }
         }
         get("/api/v1$prefix/auth/sessions") {

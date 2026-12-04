@@ -81,6 +81,10 @@ internal fun credentialAction(method: String, path: String, inferencePaths: Set<
     // The session list also serves the team directory (`?scope=team`), which a session's own credential reads: the service
     // keeps the member's own list for what reads the cloud.
     method == "GET" && path == "/api/v1/cloud/sessions" -> CredentialAction.SESSIONS_READ
+    // Creating a session: a session's own credential asks to start one for its owner (the service binds it to its session).
+    method == "POST" && path == "/api/v1/cloud/sessions" -> CredentialAction.SESSIONS_WRITE
+    // The member's own devices: a session's own credential reads its owner's (the device service decides; other credentials stay interactive there).
+    method == "GET" && path == "/api/v1/devices" -> CredentialAction.SESSIONS_READ
     method == "POST" && agentMessagePath.matches(path) -> CredentialAction.SESSIONS_WRITE
     method == "GET" && cloudReadPath.matches(path) -> CredentialAction.CLOUD_READ
     // Webhooks are team-wide: the service accepts an administrator's login or `admin:cloud` key and refuses the rest.

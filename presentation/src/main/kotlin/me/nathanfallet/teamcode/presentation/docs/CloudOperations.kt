@@ -199,7 +199,13 @@ private fun ApiCatalog.cloudSessions() {
             "conversation of the folder, one the daemon listed (`GET /api/v1/devices/{id}/folders/{folderId}/resumable`): " +
             "the daemon checks it again and the agent forks it at its first start, leaving the original as it was. Refused " +
             "`invalid_resume` (not a lowercase UUID, or without `deviceId`), `resume_unsupported` (another agent) and " +
-            "`daemon_resume_unsupported` (a daemon too old)."
+            "`daemon_resume_unsupported` (a daemon too old). A session's own credential (`sessions:session`, " +
+            "`cloud.sessions.start-requests.v1`) asks to start a remote session for its owner with `kind: remote`: `deviceId`, " +
+            "`folderId`, `agent` and `permissionMode` default to its own (a cloud session names the device), `initialMessage` is " +
+            "required, and the permission mode never exceeds its own (`permission_mode_above_parent`). Unless its owner approves its " +
+            "tool uses in advance (its permission bypass), the answer is `202` with `CloudSessionApprovalView {waitId, status: " +
+            "awaiting_approval}`: the owner answers that wait (refuse, approve, or approve and turn on the permission bypass), the " +
+            "server then creates the session as above, labelled `teamcode.parent`, and wakes the asking session with the outcome."
         parameters {
             headerText("Idempotency-Key", IDEMPOTENCY_TEXT, required = true)
             onBehalfOf()
@@ -208,7 +214,7 @@ private fun ApiCatalog.cloudSessions() {
         responses {
             ok<CloudSessionView>("Accepted: the session is being created.", HttpStatusCode.Accepted)
             badRequest("A missing or invalid `Idempotency-Key`, or an invalid field (`idempotency_key_required`, `invalid_idempotency_key`, `invalid_session`, `invalid_kind`, `invalid_agent`, `invalid_directory_name`, `invalid_permission_mode`, `invalid_folder`, `device_target_unsupported`).")
-            error(HttpStatusCode.Forbidden, "The profile exists but is not assigned to the effective member (`profile_unassigned`), or a remote session was asked on behalf of another member (`on_behalf_forbidden`).")
+            error(HttpStatusCode.Forbidden, "The profile exists but is not assigned to the effective member (`profile_unassigned`), a remote session was asked on behalf of another member (`on_behalf_forbidden`), or a session asked for a permission mode above its own (`permission_mode_above_parent`).")
             notFound("No profile has this id (`profile_not_found`). `profileId` is an id: list the usable ones with `GET /api/v1/cloud/profiles`. Or `deviceId` is not one of the caller's devices (`device_not_found`), whoever the caller is.")
             conflict("The member's session limit is reached (`cloud_session_limit`), the profile's cluster or namespace is gone (`cluster_unavailable`, `namespace_not_allowed`), or the device's daemon is offline (`device_offline`).")
             error(HttpStatusCode.UnprocessableEntity, "The key was used with another body (`idempotency_conflict`), the effective member cannot own sessions (`invalid_effective_member`), a remote session was asked with a service key or a login without a device (`remote_requires_device`), a session on a device was asked with a service key (`remote_requires_login`), or the device did not publish the folder (`folder_not_published`).")

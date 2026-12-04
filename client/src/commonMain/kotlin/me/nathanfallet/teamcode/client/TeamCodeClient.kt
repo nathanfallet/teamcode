@@ -220,7 +220,11 @@ class TeamCodeClient(
     suspend fun createServiceKey(input: CreateServiceKeyRequest, memberId: String? = null): CreatedServiceKeyResponse =
         request(memberPath(memberId) + "/service-keys", HttpMethod.Post, input)
     suspend fun revokeServiceKey(id: String) = revoke("service-keys", id)
-    suspend fun devices(memberId: String? = null): List<DeviceView> = request(memberPath(memberId) + "/devices", HttpMethod.Get)
+    /** [include]: `folders` and `sessions` add each device's published folders and hosted session counts (`devices.details.v1`). */
+    suspend fun devices(memberId: String? = null, include: Set<String> = emptySet()): List<DeviceView> {
+        require(include.all { it in DeviceDetails.includes }) { "Unknown device detail." }
+        return request(memberPath(memberId) + "/devices" + (if (include.isEmpty()) "" else "?include=" + include.sorted().joinToString(",")), HttpMethod.Get)
+    }
     suspend fun authSessions(memberId: String? = null): List<AuthSessionView> = request(memberPath(memberId) + "/auth/sessions", HttpMethod.Get)
     suspend fun renameDevice(id: String, name: String): DeviceView {
         identifier(id)
@@ -331,6 +335,23 @@ class TeamCodeClient(
         }
         checkResponse(response)
         return response.body()
+    }
+    /**
+     * A session's own credential asks to start a remote session for its owner (`cloud.sessions.start-requests.v1`): either the
+     * session was created at once ([SessionStartResult.Started], the owner approves the session's tool uses in advance), or the
+     * owner is asked first ([SessionStartResult.AwaitingApproval], the wait they answer). The same [idempotencyKey] asks once.
+     */
+    suspend fun requestSessionStart(input: CreateCloudSessionRequest, idempotencyKey: String = Uuid.random().toString()): SessionStartResult {
+        require(CloudHeaders.idempotencyKey.matches(idempotencyKey)) { "Invalid idempotency key." }
+        val response = http.request("$origin/api/v1/cloud/sessions") {
+            method = HttpMethod.Post; contentType(ContentType.Application.Json); setBody(input); authenticate()
+            header(CloudHeaders.IDEMPOTENCY_KEY, idempotencyKey)
+            timeout { requestTimeoutMillis = 30_000 }
+        }
+        checkResponse(response)
+        val body = response.body<JsonObject>()
+        return if (body["status"] != null && body["waitId"] != null) SessionStartResult.AwaitingApproval(Serialization.json.decodeFromJsonElement(CloudSessionApprovalView.serializer(), body))
+        else SessionStartResult.Started(Serialization.json.decodeFromJsonElement(CloudSessionView.serializer(), body))
     }
     /**
      * Writes to session [sessionId] of the team (`cloud.sessions.agent-messages.v1`): the message reaches its agent as one from another
@@ -1508,3 +1529,9 @@ enum class CloudStreamEnd { ENDED, DENIED }
 class McpRelayResponse(val status: Int, val body: ByteArray)
 /** An artifact API answer relayed by the local proxy: status, content type, the few headers callers read, and the body. */
 class ArtifactRelayResponse(val status: Int, val contentType: ContentType?, val headers: Map<String, String>, val body: ByteArray)
+
+/** The answer to [TeamCodeClient.requestSessionStart]. */
+sealed interface SessionStartResult {
+    data class Started(val session: CloudSessionView) : SessionStartResult
+    data class AwaitingApproval(val approval: CloudSessionApprovalView) : SessionStartResult
+}

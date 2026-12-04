@@ -120,10 +120,12 @@ class CloudServer(
     val memory = me.nathanfallet.teamcode.domain.memory.MemoryService(me.nathanfallet.teamcode.infrastructure.database.SqlMemoryStore(database), me.nathanfallet.teamcode.domain.memory.WaitBackedMemoryProposals(waitStore))
     /** The memory's curation (docs/memory.md): off per team until an administrator turns it on, never calls a model. */
     val memoryCuration = me.nathanfallet.teamcode.domain.memory.MemoryCurationService(me.nathanfallet.teamcode.infrastructure.database.SqlMemoryCurationStore(database))
+    /** A session starting another for its owner: asked through a wait, created by the sessions' own path (docs/cloud-sessions.md, "Sessions started by a session"). */
+    val sessionStarts = me.nathanfallet.teamcode.domain.cloud.SessionStarts(store, sessions, waitStore)
     val waits = WaitService(waitStore, object : WaitSessions {
         override suspend fun authorize(actor: Principal, sessionId: String) = conversationService.authorizeWaitAnswer(actor, sessionId)
         override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) = conversationService.queueWaitAnswer(actor, sessionId, text, clientKey)
-    }, context = me.nathanfallet.teamcode.domain.waits.WaitWakeContext { teamId, sessionId -> todos.wakeBlock(teamId, sessionId) })
+    }, context = me.nathanfallet.teamcode.domain.waits.WaitWakeContext { teamId, sessionId -> todos.wakeBlock(teamId, sessionId) }, reaction = sessionStarts)
     /** Messages between sessions of the team, delivered like the answer to a wait (docs/cloud-sessions.md, "Messages between sessions"). */
     val agentMessages = me.nathanfallet.teamcode.domain.waits.AgentMessageService(waitStore, object : WaitSessions {
         override suspend fun authorize(actor: Principal, sessionId: String) = Unit

@@ -235,3 +235,12 @@ interface WaitSessions {
     /** Queues [text] on the session as a message written by [actor] and wakes it; idempotent per [clientKey]. A session that has ended takes nothing. */
     suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String)
 }
+
+/**
+ * What the server does when a person answers a wait of a kind it made, before the session is woken: [answered] returns a line
+ * the wake message ends with (what was done, or why it could not be), null for a wait it has nothing to do with. It runs again
+ * when the same answer is sent again, so it must be idempotent per wait.
+ */
+fun interface WaitAnswerReaction {
+    suspend fun answered(wait: Wait): String?
+}
