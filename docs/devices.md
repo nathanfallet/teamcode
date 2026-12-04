@@ -44,7 +44,7 @@ All allowances, weighted shares, reservations and spend remain keyed by member. 
 
 | Operation | Route |
 | --- | --- |
-| Own devices | `GET /api/v1/devices` |
+| Own devices; with `?include=folders,sessions` (`devices.details.v1`), each one's published folders and the sessions it hosts (running and paused, ended ones not counted), read for all the devices at once (one read of `device_folders` by primary key, one grouped count on `cloud_session_host_state (host_device_id, state)`). A session's own credential (`sessions:session`) lists its owner's devices, `current` marking the one it runs on | `GET /api/v1/devices` |
 | Member devices (owner or administrator) | `GET /api/v1/members/{memberId}/devices` |
 | Rename a device | `PATCH /api/v1/devices/{id}` with `{ "name": "..." }` |
 | Revoke/remove a device | `DELETE /api/v1/devices/{id}` |

@@ -15,6 +15,9 @@ import me.nathanfallet.teamcode.client.TeamCodeException
 import me.nathanfallet.teamcode.domain.cloud.*
 import me.nathanfallet.teamcode.domain.gateway.*
 import me.nathanfallet.teamcode.domain.team.*
+import me.nathanfallet.teamcode.domain.waits.WaitService
+import me.nathanfallet.teamcode.domain.waits.WaitSessions
+import me.nathanfallet.teamcode.domain.waits.WaitStatus
 import kotlin.test.*
 
 /** Transport contract of the cloud routes over in-memory ports; MySQL behavior is covered in infrastructure. */
@@ -928,6 +931,130 @@ class CloudRoutesTest {
             device.stopDeviceDaemon()
             assertNull(app.deviceFolders("laptop-id").daemon)
         } finally { device.close(); app.close() }
+    }
+
+    /** The waits of the start requests, in memory: created, found, answered once. */
+    private inner class StartWaits : me.nathanfallet.teamcode.domain.waits.WaitStore {
+        override suspend fun executionSession(tokenId: String) = "bound-session".takeIf { tokenId == "agent-execution" }
+        val waits = linkedMapOf<String, me.nathanfallet.teamcode.domain.waits.Wait>()
+        val keys = mutableMapOf<String, String>()
+        override suspend fun now() = 1_800_000_000_000L
+        override suspend fun revalidate(actor: Principal) = Unit
+        override suspend fun member(teamId: String, memberId: String) = listOf(admin, colleague).find { it.id == memberId }
+        override suspend fun session(teamId: String, sessionId: String) = null
+        override suspend fun create(actor: Principal, wait: me.nathanfallet.teamcode.domain.waits.Wait, idempotencyKey: String?, limit: Int): me.nathanfallet.teamcode.domain.waits.WaitChange {
+            idempotencyKey?.let { key -> keys[key]?.let { return me.nathanfallet.teamcode.domain.waits.WaitChange(waits.getValue(it), false) } }
+            waits[wait.id] = wait; idempotencyKey?.let { keys[it] = wait.id }
+            return me.nathanfallet.teamcode.domain.waits.WaitChange(wait, true)
+        }
+        override suspend fun find(teamId: String, id: String) = waits[id]
+        override suspend fun list(teamId: String, query: me.nathanfallet.teamcode.domain.waits.WaitQuery) = me.nathanfallet.teamcode.domain.waits.WaitPage(waits.values.toList(), null)
+        override suspend fun eventTarget(id: String): me.nathanfallet.teamcode.domain.waits.EventTarget? = null
+        override suspend fun dueWaits(limit: Int) = emptyList<me.nathanfallet.teamcode.domain.waits.DueWait>()
+        override suspend fun resolve(id: String, cause: me.nathanfallet.teamcode.domain.waits.ResolveCause, resolution: me.nathanfallet.teamcode.domain.waits.WaitResolution, openTurnFailed: Boolean, wake: Boolean): me.nathanfallet.teamcode.domain.waits.WaitChange? = null
+        override suspend fun pendingWakes(limit: Int) = emptyList<me.nathanfallet.teamcode.domain.waits.Wait>()
+        override suspend fun wakeDelivered(id: String) = Unit
+        override suspend fun serveSecrets(teamId: String, sessionId: String, ownerId: String) = me.nathanfallet.teamcode.domain.waits.ServedSecrets()
+        override suspend fun purgeSecrets(limit: Int) = 0
+        override suspend fun answer(actor: Principal, id: String, answer: me.nathanfallet.teamcode.domain.waits.WaitAnswer, secrets: List<me.nathanfallet.teamcode.domain.waits.WaitSecret>): me.nathanfallet.teamcode.domain.waits.WaitChange {
+            val wait = waits.getValue(id)
+            if (wait.status != WaitStatus.OPEN) return me.nathanfallet.teamcode.domain.waits.WaitChange(wait, false)
+            return me.nathanfallet.teamcode.domain.waits.WaitChange(wait.copy(status = WaitStatus.RESOLVED, answer = answer, resolvedAt = answer.answeredAt).also { waits[id] = it }, true)
+        }
+        override suspend fun cancel(actor: Principal, id: String, at: Long) = me.nathanfallet.teamcode.domain.waits.WaitChange(waits.getValue(id), false)
+    }
+
+    @Test fun aSessionStartsAnotherOnItsOwnersDeviceOnceTheOwnerApproves() = testApplication {
+        val store = Store()
+        val daemons = Daemons(store)
+        val queued = mutableListOf<Pair<String, String>>()
+        val sessions = CloudSessionService(store, daemons = daemons, initialMessages = { _, session, text -> queued += session.id to text })
+        val waitStore = StartWaits()
+        val starts = SessionStarts(store, sessions, waitStore)
+        val woken = mutableListOf<Pair<String, String>>()
+        val waits = WaitService(waitStore, object : WaitSessions {
+            override suspend fun authorize(actor: Principal, sessionId: String) = Unit
+            override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) { woken += sessionId to text }
+        }, reaction = starts)
+        val logins = team()
+        application {
+            configureGateway(gateway, team = logins, cloudSessions = sessions, cloudAdmin = CloudAdministrationService(Admin(), FakeCluster), waits = waits, sessionStarts = starts,
+                deviceDaemons = DeviceDaemonChannel(DeviceDaemonUseCase(daemons, sleep = {}), sessions), publicOrigin = "http://localhost")
+        }
+        assertTrue(CloudSessionStarts.CAPABILITY in Serialization.json.decodeFromString<Capabilities>(client.get("/api/v1/capabilities") { bearerAuth("colleague") }.bodyAsText()).features)
+        suspend fun json(method: HttpMethod, path: String, token: String, body: String) = client.request(path) {
+            this.method = method; bearerAuth(token); contentType(ContentType.Application.Json); setBody(body)
+        }
+        var keys = 0
+        suspend fun create(token: String, body: String, key: String = "k${++keys}") = client.post("/api/v1/cloud/sessions") {
+            bearerAuth(token); contentType(ContentType.Application.Json); setBody(body); header(CloudHeaders.IDEMPOTENCY_KEY, key)
+        }
+        // The laptop's daemon is online with one folder; the asking session runs there, in `ask` mode.
+        json(HttpMethod.Put, "/api/v1/devices/current/folders", "colleague", """{"folders":[{"id":"api","name":"api","label":"~/work/api"}]}""")
+        json(HttpMethod.Post, "/api/v1/devices/current/daemon/poll", "colleague", """{"waitMillis":0,"version":"1.0.0"}""")
+        val first = Serialization.json.decodeFromString<CloudSessionView>(create("colleague-desktop", """{"name":"Parent","kind":"remote","agent":{"kind":"claude","model":"opus"},"deviceId":"laptop-id","folderId":"api"}""").bodyAsText())
+        store.sessions["bound-session"] = store.sessions.getValue(first.id).copy(id = "bound-session")
+        store.sessions.remove(first.id); queued.clear()
+        val ask = """{"name":"Review","kind":"remote","initialMessage":"Review PR 12"}"""
+
+        // What the request may not do, refused before anyone is asked.
+        runCatchingAssert("permission_mode_above_parent", create("agent", ask.replace("\"kind\":\"remote\"", "\"kind\":\"remote\",\"permissionMode\":\"bypass\"")), HttpStatusCode.Forbidden)
+        runCatchingAssert("invalid_message", create("agent", """{"name":"Review","kind":"remote"}"""), HttpStatusCode.BadRequest)
+        runCatchingAssert("device_offline", create("agent", """{"name":"Review","kind":"remote","initialMessage":"x","deviceId":"desktop-id","folderId":"api"}"""), HttpStatusCode.Conflict)
+        runCatchingAssert("device_not_found", create("agent", """{"name":"Review","kind":"remote","initialMessage":"x","deviceId":"admin-device","folderId":"api"}"""), HttpStatusCode.NotFound)
+        runCatchingAssert("invalid_session", create("agent", """{"name":"Review","kind":"remote","initialMessage":"x","directoryName":"api"}"""), HttpStatusCode.BadRequest)
+        assertTrue(waitStore.waits.isEmpty())
+
+        // Asked: the owner gets a wait with what will be started, the device's own default, `ask` as the only mode.
+        val asked = create("agent", ask, key = "start-1")
+        assertEquals(HttpStatusCode.Accepted, asked.status, asked.bodyAsText())
+        val approval = Serialization.json.decodeFromString<CloudSessionApprovalView>(asked.bodyAsText())
+        assertEquals(CloudSessionStarts.AWAITING_APPROVAL, approval.status)
+        assertEquals(approval.waitId, Serialization.json.decodeFromString<CloudSessionApprovalView>(create("agent", ask, key = "start-1").bodyAsText()).waitId, "a retry asks once")
+        val wait = waitStore.waits.getValue(approval.waitId)
+        assertEquals("bound-session" to colleague.id, wait.sessionId to wait.assigneeId)
+        assertEquals(listOf("ask"), wait.fields.single { it.id == SessionStarts.MODE }.options.map { it.value })
+        assertEquals(JsonPrimitive("laptop-id"), wait.fields.single { it.id == SessionStarts.DEVICE }.default)
+        assertEquals(1, store.sessions.size, "nothing is created before the answer")
+
+        // Approved: created by the sessions' own path, labelled with its parent, the agent woken with its id.
+        val answered = json(HttpMethod.Post, "/api/v1/waits/${approval.waitId}/answer", "colleague", """{"action":"approve","values":{"name":"Review PR 12"}}""")
+        assertEquals(HttpStatusCode.OK, answered.status, answered.bodyAsText())
+        val child = store.sessions.values.single { it.id != "bound-session" }
+        assertEquals("Review PR 12" to "bound-session", child.name to child.labels[SessionStarts.PARENT_LABEL])
+        assertEquals(CloudSessionHost("laptop-id", "api", permissionMode = RemotePermissionMode.ASK, folderId = "api").copy(device = child.host?.device), child.host)
+        assertEquals("claude" to "opus", child.agentKind to child.agentModel)
+        assertEquals(SessionStarts.CREDENTIAL, child.createdBy.credentialId)
+        val (childId, firstMessage) = queued.single()
+        assertEquals(child.id, childId)
+        assertTrue(firstMessage.startsWith("Review PR 12\n\n---\nThis session was started at the request of session \"Parent\" (bound-session)"), firstMessage)
+        val (wokenSession, wakeText) = woken.single()
+        assertEquals("bound-session", wokenSession)
+        assertTrue("result: started session \"Review PR 12\" (${child.id})" in wakeText, wakeText)
+        // The same answer again creates nothing more.
+        json(HttpMethod.Post, "/api/v1/waits/${approval.waitId}/answer", "colleague", """{"action":"approve","values":{"name":"Review PR 12"}}""")
+        assertEquals(2, store.sessions.size)
+
+        // Refused: nothing is created.
+        val refusedWait = Serialization.json.decodeFromString<CloudSessionApprovalView>(create("agent", ask).bodyAsText()).waitId
+        json(HttpMethod.Post, "/api/v1/waits/$refusedWait/answer", "colleague", """{"action":"refuse"}""")
+        assertEquals(2, store.sessions.size)
+        assertFalse("result:" in woken.last().second)
+
+        // Approved without asking again: the parent's permission bypass is on, and the next request is created at once.
+        val always = Serialization.json.decodeFromString<CloudSessionApprovalView>(create("agent", ask).bodyAsText()).waitId
+        json(HttpMethod.Post, "/api/v1/waits/$always/answer", "colleague", """{"action":"approve_always"}""")
+        assertNotNull(store.sessions.getValue("bound-session").permissionBypass)
+        assertEquals(3, store.sessions.size)
+        val direct = create("agent", ask)
+        assertEquals(HttpStatusCode.Accepted, direct.status)
+        val started = Serialization.json.decodeFromString<CloudSessionView>(direct.bodyAsText())
+        assertEquals("bound-session", started.labels[SessionStarts.PARENT_LABEL])
+        assertNull(store.sessions.getValue(started.id).permissionBypass, "a started session does not inherit it")
+        // Even then, never above the parent's mode.
+        runCatchingAssert("permission_mode_above_parent", create("agent", ask.replace("\"kind\":\"remote\"", "\"kind\":\"remote\",\"permissionMode\":\"bypass\"")), HttpStatusCode.Forbidden)
+        // A member's login keeps the ordinary creation; an approval wait cannot be answered by the agent.
+        runCatchingAssert("credential_scope", json(HttpMethod.Post, "/api/v1/waits/$always/answer", "agent", """{"action":"approve"}"""), HttpStatusCode.Forbidden)
     }
 
     private suspend fun runCatchingAssert(code: String, response: HttpResponse, status: HttpStatusCode) {

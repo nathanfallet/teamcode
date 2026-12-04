@@ -9,7 +9,18 @@ data class Device(
     val daemon: DaemonPresence? = null,
     /** The installation registered a push destination (`PUT /api/v1/devices/current/push`). The token itself never leaves persistence. */
     val push: Boolean = false,
+    /** The folders its daemon published, with [DeviceDetail.FOLDERS]; null otherwise. */
+    val folders: List<DeviceFolder>? = null,
+    /** The sessions it hosts that run or are paused, with [DeviceDetail.SESSIONS]; null otherwise. */
+    val hostedSessions: HostedSessions? = null,
 )
+/** What a device list may add to each device, on request (`?include=folders,sessions`). */
+enum class DeviceDetail(val wire: String) {
+    FOLDERS("folders"), SESSIONS("sessions");
+    companion object { fun parse(value: String) = entries.singleOrNull { it.wire == value } }
+}
+/** Sessions of any kind hosted by a device: [running] (any live state but paused) and [paused]; ended ones are not counted. */
+data class HostedSessions(val running: Int, val paused: Int)
 data class MemberSession(
     val id: String, val memberId: String, val name: String, val deviceId: String?,
     val createdAt: Long?, val expiresAt: Long, val current: Boolean,
@@ -17,7 +28,12 @@ data class MemberSession(
 
 /** Session metadata only. Credential hashes and installation identifiers never leave persistence. */
 interface DeviceService {
-    suspend fun devices(actor: Principal, memberId: String = actor.member.id): List<Device>
+    /**
+     * A member's devices. An interactive login reads its own (an administrator any member's); a session's own credential
+     * (`sessions:session`) reads its owner's, with [Device.current] set on the device the session runs on. [include] adds the
+     * published folders and the counts of hosted sessions, read for all the devices at once.
+     */
+    suspend fun devices(actor: Principal, memberId: String = actor.member.id, include: Set<DeviceDetail> = emptySet()): List<Device>
     suspend fun sessions(actor: Principal, memberId: String = actor.member.id): List<MemberSession>
     suspend fun rename(actor: Principal, deviceId: String, name: String): Device
     /** Unregisters the device and revokes all its sessions; returns the affected member ID. */

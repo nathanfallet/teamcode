@@ -234,20 +234,30 @@ class CloudSessionService(
      * (`409 device_offline`: nothing is queued for later) and the folder one it published (`422 folder_not_published`);
      * the daemon checks the folder again against its own configuration before it hosts the session.
      */
+    /**
+     * The device and published folder a session started by a daemon would run in, checked as creation checks them: one of
+     * [principal]'s own devices, its daemon online, the folder published. A session's request to start another
+     * ([SessionStarts]) is checked with it before its owner is asked, and created later by [createRemote], which checks again.
+     */
+    suspend fun remoteTarget(principal: Principal, deviceId: String, folderId: String?): Pair<OwnedDevice, DeviceFolder> {
+        val daemons = daemons ?: throw TeamFailure("device_target_unsupported", 400, "This server does not start remote sessions on another device.")
+        val checkedFolder = folderId?.takeIf(DeviceDaemonRules::validFolderId)
+            ?: throw TeamFailure("invalid_folder", 400, "Send the folderId of one of the device's published folders.")
+        val device = daemons.owned(principal.teamId, principal.member.id, deviceId) ?: throw DeviceDaemonUseCase.deviceNotFound()
+        if (device.daemon?.online != true)
+            throw TeamFailure("device_offline", 409, "${device.name} is offline: its TeamCode daemon is not connected. Start it on the device, or choose another one.")
+        val folder = device.folders.find { it.id == checkedFolder } ?: throw DeviceDaemonUseCase.folderNotPublished(device.name)
+        return device to folder
+    }
+
     private suspend fun targetFolder(principal: Principal, draft: RemoteSessionDraft): Pair<String, DeviceFolder> {
         val daemons = daemons ?: throw TeamFailure("device_target_unsupported", 400, "This server does not start remote sessions on another device.")
         DeviceDaemonUseCase.requireNotCloudSession(daemons, principal)
         if (principal.serviceScopes != null)
             throw TeamFailure("remote_requires_login", 422, "Only the device's owner, signed in interactively, starts a session on it; service keys cannot.")
-        val deviceId = draft.deviceId!!
-        val folderId = draft.folderId?.takeIf(DeviceDaemonRules::validFolderId)
-            ?: throw TeamFailure("invalid_folder", 400, "Send the folderId of one of the device's published folders.")
-        val device = daemons.owned(principal.teamId, principal.member.id, deviceId) ?: throw DeviceDaemonUseCase.deviceNotFound()
-        if (device.daemon?.online != true)
-            throw TeamFailure("device_offline", 409, "${device.name} is offline: its TeamCode daemon is not connected. Start it on the device, or choose another one.")
+        val (device, folder) = remoteTarget(principal, draft.deviceId!!, draft.folderId)
         // Only a daemon that lists conversations checks and forks one; an older one would start a new conversation instead.
         if (draft.resumeSessionId != null) DeviceDaemonUseCase.requireResume(device)
-        val folder = device.folders.find { it.id == folderId } ?: throw DeviceDaemonUseCase.folderNotPublished(device.name)
         if (draft.directoryName != null && draft.directoryName != folder.name)
             throw TeamFailure("invalid_directory_name", 400, "The directory of a session started on a device is its folder's name; omit directoryName.")
         return device.id to folder

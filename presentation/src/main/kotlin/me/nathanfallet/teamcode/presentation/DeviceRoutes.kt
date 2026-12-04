@@ -7,7 +7,8 @@ import me.nathanfallet.teamcode.api.models.*
 import me.nathanfallet.teamcode.domain.team.*
 import java.time.Instant
 
-private fun Device.view() = DeviceView(id, memberId, name, createdAt, lastLoginAt, activeSessions, current, platform, osVersion, daemon?.view(), push)
+private fun Device.view() = DeviceView(id, memberId, name, createdAt, lastLoginAt, activeSessions, current, platform, osVersion, daemon?.view(), push,
+    folders?.map { DeviceFolderView(it.id, it.name, it.label) }, hostedSessions?.let { HostedSessionsView(it.running, it.paused) })
 private val platformNames = mapOf("macos" to "macOS", "windows" to "Windows", "linux" to "Linux", "ios" to "iOS", "android" to "Android")
 /** "macOS 15.1", or null until the installation reported its system. */
 internal fun systemName(platform: String?, osVersion: String?): String? =
@@ -18,7 +19,12 @@ private fun date(value: Long?) = value?.let { Instant.ofEpochMilli(it).toString(
 
 internal fun Route.deviceRoutes(devices: DeviceService, origin: String) {
     for (base in listOf("/api/v1", "/api/v1/members/{memberId}")) {
-        get("$base/devices") { call.respond(devices.devices(call.principal, call.parameters["memberId"] ?: call.principal.member.id).map { it.view() }) }
+        get("$base/devices") {
+            val include = call.request.queryParameters.getAll("include").orEmpty().flatMap { it.split(',') }.filter { it.isNotBlank() }.map { value ->
+                DeviceDetail.parse(value) ?: throw TeamFailure("invalid_query", 400, "Use include=${DeviceDetails.includes.joinToString(",")}.")
+            }.toSet()
+            call.respond(devices.devices(call.principal, call.parameters["memberId"] ?: call.principal.member.id, include).map { it.view() })
+        }
         get("$base/auth/sessions") { call.respond(devices.sessions(call.principal, call.parameters["memberId"] ?: call.principal.member.id).map { it.view() }) }
     }
     patch("/api/v1/devices/{id}") {

@@ -127,7 +127,7 @@ internal fun ClusterChoices.view() = CloudClusterChoicesView(cluster.id, namespa
     CloudImagePullSecretChoicesView(imagePullSecrets.wire(), (imagePullSecrets as? ClusterListing.Listed)?.items.orEmpty()))
 
 /** [team] lists the members a profile can be assigned to on the dashboard. */
-internal fun Route.cloudRoutes(sessions: CloudSessionService, admin: CloudAdministrationService, origin: String, runtime: CloudRuntimeService? = null, team: TeamService? = null) {
+internal fun Route.cloudRoutes(sessions: CloudSessionService, admin: CloudAdministrationService, origin: String, runtime: CloudRuntimeService? = null, team: TeamService? = null, starts: SessionStarts? = null) {
     route("/api/v1/cloud") {
         if (runtime != null) {
             get("/runtime") { call.respond(runtime.get(call.principal).view(runtime)) }
@@ -184,6 +184,22 @@ internal fun Route.cloudRoutes(sessions: CloudSessionService, admin: CloudAdmini
                         input.image, input.agent?.model, input.agent?.effort, input.labels, input.idleTimeoutMinutes,
                         input.environment?.let { CloudEnvironmentOverride(it.repositories?.map { repository -> repository.domain() }, it.workingDirectory) }, input.initialMessage)
                     sessions.create(call.principal, onBehalfOf, draft, idempotency)
+                }
+                CloudSessionKind.REMOTE.wire if call.principal.sessionsSessionOnly -> {
+                    // A session starting another for its owner: asked first unless the owner approves its tool uses in advance.
+                    if (starts == null) throw TeamFailure("credential_scope", 403, "This server does not let sessions start sessions.")
+                    if (onBehalfOf != null || input.profileId != null || input.image != null || input.idleTimeoutMinutes != null || input.environment != null ||
+                        input.directoryName != null || input.resumeSessionId != null)
+                        throw TeamFailure("invalid_session", 400, "A session starts a session in a published folder of one of its owner's devices: no profile, directory or resumed conversation.")
+                    val mode = input.permissionMode?.let { RemotePermissionMode.parse(it) ?: throw TeamFailure("invalid_permission_mode", 400, "Use the permission mode ask or bypass.") }
+                    val request = SessionStartRequest(input.name, input.agent?.kind, input.agent?.model, input.agent?.effort, input.labels, mode, input.initialMessage, input.deviceId, input.folderId)
+                    when (val started = starts.request(call.principal, request, key)) {
+                        is SessionStartOutcome.Started -> started.outcome
+                        is SessionStartOutcome.AwaitingApproval -> {
+                            if (started.replayed) call.response.header(CloudHeaders.IDEMPOTENCY_REPLAYED, "true")
+                            return@post call.respond(HttpStatusCode.Accepted, CloudSessionApprovalView(started.waitId))
+                        }
+                    }
                 }
                 CloudSessionKind.REMOTE.wire -> {
                     if (input.profileId != null || input.image != null || input.idleTimeoutMinutes != null || input.environment != null)

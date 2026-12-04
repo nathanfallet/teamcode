@@ -17,7 +17,7 @@ class DeviceRoutesTest {
         var reads = 0; var renamed = 0
         val revoked = mutableListOf<String>()
         private fun authorize(actor: Principal, member: String) { actor.requireReady(); if (actor.member.id != member) actor.requireAdmin() }
-        override suspend fun devices(actor: Principal, memberId: String): List<Device> {
+        override suspend fun devices(actor: Principal, memberId: String, include: Set<DeviceDetail>): List<Device> {
             authorize(actor, memberId); reads++
             return listOf(Device("00000000-0000-0000-0000-000000000001", memberId, name, 1, 2, 1, true))
         }

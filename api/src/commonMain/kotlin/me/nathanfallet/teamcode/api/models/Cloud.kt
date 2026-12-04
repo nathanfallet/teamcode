@@ -531,3 +531,18 @@ class RunnerEnvironmentView(
 data class RunnerPreparationFailureView(val step: String, val index: Int? = null, val exitCode: Int? = null)
 @Serializable
 data class RunnerPreparationRequest(val teamId: String, val sessionId: String, val epoch: Int, val phase: String, val failure: RunnerPreparationFailureView? = null)
+
+/**
+ * The answer to `POST /cloud/sessions` from a session's own credential when its owner is asked first
+ * ([CloudSessionStarts.CAPABILITY]): [waitId] is the wait they answer, and the asking session is woken with what was started.
+ * Without the owner's standing approval of the session's tool uses, every start is asked; with it, the route answers the
+ * created session as usual.
+ */
+@Serializable
+data class CloudSessionApprovalView(val waitId: String, val status: String = CloudSessionStarts.AWAITING_APPROVAL)
+
+object CloudSessionStarts {
+    /** A session starts another session of its owner on one of the owner's devices (docs/cloud-sessions.md, "Sessions started by a session"). */
+    const val CAPABILITY = "cloud.sessions.start-requests.v1"
+    const val AWAITING_APPROVAL = "awaiting_approval"
+}

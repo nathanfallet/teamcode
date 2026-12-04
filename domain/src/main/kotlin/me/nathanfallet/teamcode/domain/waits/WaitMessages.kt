@@ -29,6 +29,13 @@ object WaitMessages {
     /** Scoped to the session and the author by the conversation store: the same answer sent twice queues one message. */
     fun clientKey(waitId: String) = "wait-answer-$waitId"
 
+    /** An answer's message followed by what the server did with it ([WaitAnswerReaction]), the line kept whole under the cap. */
+    fun withOutcome(message: String, outcome: String): String {
+        val tail = "\nresult: " + line(outcome).take(2_000)
+        val room = CloudConversationRules.MAX_MESSAGE_CHARS - tail.length
+        return (if (message.length <= room) message else message.take(room - TRUNCATED.length) + TRUNCATED) + tail
+    }
+
     fun answered(wait: Wait, answeredBy: String): String {
         val answer = requireNotNull(wait.answer) { "A wait without an answer has no message." }
         val action = wait.actions.firstOrNull { it.id == answer.action }

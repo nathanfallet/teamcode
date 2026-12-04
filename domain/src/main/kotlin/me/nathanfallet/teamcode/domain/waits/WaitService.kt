@@ -16,7 +16,11 @@ import me.nathanfallet.teamcode.domain.team.*
  * Notifications on creation are a separate piece of work: the place to hook them is [create], after the store
  * returned a changed wait.
  */
-class WaitService(private val store: WaitStore, private val sessions: WaitSessions? = null, private val limiter: EventRateLimit = EventRateLimit(), private val context: WaitWakeContext? = null) {
+class WaitService(
+    private val store: WaitStore, private val sessions: WaitSessions? = null, private val limiter: EventRateLimit = EventRateLimit(), private val context: WaitWakeContext? = null,
+    /** What the server does once a person answered, before the session is woken (a session's request to start another: [WaitAnswerReaction]). */
+    private val reaction: WaitAnswerReaction? = null,
+) {
     private fun missing() = TeamFailure("not_found", 404, "Wait not found.")
     private fun closed() = TeamFailure("wait_closed", 409, "This wait was already answered or cancelled.")
 
@@ -157,7 +161,12 @@ class WaitService(private val store: WaitStore, private val sessions: WaitSessio
 
     private suspend fun wake(actor: Principal, wait: Wait): Wait {
         val sessionId = wait.sessionId
-        if (sessions != null && sessionId != null && TurnFailedWait.wakes(wait, wait.answer?.action.orEmpty())) sessions.deliver(actor, sessionId, withContext(WaitMessages.answered(wait, actor.member.username), wait.teamId, sessionId), WaitMessages.clientKey(wait.id))
+        // Runs again when the same answer is sent again (after a failure here): a reaction is idempotent per wait.
+        val outcome = reaction?.answered(wait)
+        if (sessions != null && sessionId != null && TurnFailedWait.wakes(wait, wait.answer?.action.orEmpty())) {
+            val message = WaitMessages.answered(wait, actor.member.username).let { if (outcome == null) it else WaitMessages.withOutcome(it, outcome) }
+            sessions.deliver(actor, sessionId, withContext(message, wait.teamId, sessionId), WaitMessages.clientKey(wait.id))
+        }
         return wait
     }
 
