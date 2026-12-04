@@ -363,6 +363,9 @@ internal interface AgentTools {
     /** The memory tools (`memory_read`, `memory_write`…) to start beside the agent when the server serves the memory, or null. Never throws except on cancellation. */
     suspend fun memory(): me.nathanfallet.teamcode.cli.launch.MemoryMcp? = null
 
+    /** The session tools (`list_sessions`, `send_message`…) to start beside the agent for this session, or null. Never throws except on cancellation. */
+    suspend fun sessions(): me.nathanfallet.teamcode.cli.launch.SessionsMcp? = null
+
     /** A Claude Code plugin directory carrying hooks (a member's approved team hooks on their own device), or null. */
     suspend fun claudePlugin(): String? = null
 }
@@ -565,6 +568,22 @@ internal class RunnerAgentTools(
         }
         catch (_: Exception) { false }
         return if (usable) me.nathanfallet.teamcode.cli.launch.MemoryMcp(command) else null
+    }
+
+    /**
+     * `teamcode mcp sessions` in the agent's container, for this session, when the server serves the session tools (`sessions.mcp.v1`) and the
+     * execution's credential may read the team directory ([me.nathanfallet.teamcode.cli.launch.sessionsUsable]). The read changes nothing.
+     */
+    override suspend fun sessions(): me.nathanfallet.teamcode.cli.launch.SessionsMcp? {
+        val command = binary ?: return null
+        val session = sessionId ?: return null
+        val features = try { withTimeout(20_000) { client.capabilities().features } }
+            catch (error: kotlinx.coroutines.TimeoutCancellationException) { return null }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { return null }
+        if (!me.nathanfallet.teamcode.cli.launch.sessionsUsable(client, features, log)) return null
+        return try { me.nathanfallet.teamcode.cli.launch.SessionsMcp(command, session, me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY in features) }
+            catch (_: IllegalArgumentException) { null }
     }
 
     /**

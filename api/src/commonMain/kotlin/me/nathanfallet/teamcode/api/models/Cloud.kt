@@ -188,6 +188,15 @@ object AgentMessageApi {
     const val CAPABILITY = "cloud.sessions.agent-messages.v1"
 }
 
+/**
+ * The `teamcode_sessions` MCP server an agent gets beside its session (docs/sessions.md): the team directory, messages to other
+ * sessions and its owner's devices, all with the session's own credential (`sessions:session`).
+ */
+object SessionsMcpApi {
+    /** The server serves what the tools need: the team directory, agent messages and the devices' details. */
+    const val CAPABILITY = "sessions.mcp.v1"
+}
+
 object CloudSessionDirectory {
     /** The server lists the team's sessions with `GET /cloud/sessions?scope=team`. */
     const val CAPABILITY = "cloud.sessions.directory.v1"

@@ -973,6 +973,17 @@ class TeamCodeClient(
         // Every call through this relay is an agent's, whoever's login it carries: the server proposes, never writes, the team's entries from it.
         return forwardApi(method, path, query, body, contentType, runId, mapOf(MemoryApi.ORIGIN_HEADER to MemoryApi.AGENT_ORIGIN), TODO_RELAY_LIMIT, WAIT_RELAYED_HEADERS)
     }
+    /**
+     * Relays one call of `teamcode mcp sessions` received by the local proxy, with this client's credential (one confined to the
+     * session): only `/api/v1/cloud/sessions` and the routes below it, and `/api/v1/devices` (the proxy narrows each to its method
+     * and query), the caller's [idempotencyKey], and a bounded answer.
+     */
+    suspend fun forwardSessions(method: HttpMethod, path: String, query: String, body: ByteArray, contentType: ContentType?, runId: String?, idempotencyKey: String?): ArtifactRelayResponse {
+        require(path == "/api/v1/cloud/sessions" || path.startsWith("/api/v1/cloud/sessions/") || path == "/api/v1/devices") { "Only the session tools' routes are relayed." }
+        require(idempotencyKey == null || IDEMPOTENCY_KEY_PATTERN.matches(idempotencyKey)) { "Invalid idempotency key." }
+        return forwardApi(method, path, query, body, contentType, runId, listOfNotNull(idempotencyKey?.let { CloudHeaders.IDEMPOTENCY_KEY to it }).toMap(),
+            TODO_RELAY_LIMIT, WAIT_RELAYED_HEADERS)
+    }
     /** The reminder block of the session's todo (after a compaction, on resume); its text is null without an active list. */
     suspend fun todoContext(sessionId: String? = null): TodoContextView {
         sessionId?.let(::identifier)

@@ -76,6 +76,7 @@ class AgentMessageRoutesTest {
         suspend fun code(response: HttpResponse) = Serialization.json.decodeFromString<ApiError>(response.bodyAsText()).error.type
         val features = Serialization.json.decodeFromString<Capabilities>(client.get("/api/v1/capabilities") { bearerAuth("admin") }.bodyAsText()).features
         assertTrue(AgentMessageApi.CAPABILITY in features)
+        assertFalse(SessionsMcpApi.CAPABILITY in features, "the session tools also need the directory and the devices")
 
         val sent = send("exec-token", """{"text":"Is the API merged?","expectReply":true}""")
         assertEquals(HttpStatusCode.Accepted, sent.status, sent.bodyAsText())

@@ -301,6 +301,8 @@ fun Application.configureGateway(gateway: GatewayService, accessToken: String = 
                     (if (team != null && waits != null && cloudOn()) listOf(me.nathanfallet.teamcode.api.models.Waits.CAPABILITY) else emptyList()) +
                     (if (team != null && agentMessages != null && cloudOn()) listOf(AgentMessageApi.CAPABILITY) else emptyList()) +
                     (if (team != null && sessionStarts != null && cloudSessions?.startsOnDevices == true && cloudOn()) listOf(me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY) else emptyList()) +
+                    // The `teamcode_sessions` tools: the directory, messages and the devices; starting a session is its own capability above.
+                    (if (team != null && agentMessages != null && devices != null && cloudSessions != null && cloudAdmin != null && cloudOn()) listOf(me.nathanfallet.teamcode.api.models.SessionsMcpApi.CAPABILITY) else emptyList()) +
                     (if (team != null && todos != null && cloudOn()) listOf(me.nathanfallet.teamcode.api.models.Todos.CAPABILITY, me.nathanfallet.teamcode.api.models.Todos.LIVE_CAPABILITY) else emptyList()) +
                     (if (team != null && workflows != null && cloudOn()) listOf(me.nathanfallet.teamcode.api.models.Workflows.CAPABILITY, me.nathanfallet.teamcode.api.models.Workflows.LIVE_CAPABILITY) else emptyList()) +
                     (if (team != null && mcp != null) listOf("mcp.gateway.v1") else emptyList()) +

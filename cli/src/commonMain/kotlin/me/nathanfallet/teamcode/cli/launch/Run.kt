@@ -101,7 +101,7 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
                 val service = if (local != null) null else loadService(configPath())
                 if (service != null && serviceResponds(service, config.serverUrl, backgroundWorkload = workload == "background", runRouting = runId != null, mcpRelay = servers.isNotEmpty(), localTokenHeader = claudeLogin, artifactRelay = artifacts, activityRelay = activity && runId != null && claudeGuided())) {
                     echo("Running $agent through the TeamCode user service.", err = true)
-                    launch(client, service.port, service.localToken, runId, servers, claudeLogin, hooks, artifacts, activity, variables, identity, terminal, null)
+                    launch(client, service.port, service.localToken, runId, servers, claudeLogin, hooks, artifacts, activity, variables, identity, terminal, null, capabilities.features)
                 } else {
                     val token = secureRandomBytes(32).joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
                     // A dedicated listener also avoids stopping an older, incompatible shared service.
@@ -110,7 +110,7 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
                         server.start(wait = false)
                         val port = server.engine.resolvedConnectors().single().port
                         echo("Running $agent through TeamCode.", err = true)
-                        launch(client, port, token, runId, servers, claudeLogin, hooks, artifacts, activity, variables, identity, terminal, local)
+                        launch(client, port, token, runId, servers, claudeLogin, hooks, artifacts, activity, variables, identity, terminal, local, capabilities.features)
                     } finally { server.stop(500, 5_000) }
                 }
               } finally { local?.close() }
@@ -210,7 +210,7 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
     }
     /** Whether the session plugin carries TeamCode's local HTTP hooks (guidance, and activity with them). */
     private fun claudeGuided() = agent == "claude" && !noGuidance && "--bare" !in arguments.takeWhile { it != "--" }
-    private suspend fun launch(client: TeamCodeClient, port: Int, token: String, runId: String?, mcpServers: List<String>, claudeLogin: Boolean, teamHooks: List<InstalledHook>, artifacts: Boolean, activity: Boolean, variables: Map<String, String>?, identity: String?, terminal: HeldTerminal, local: LocalSession?): Int {
+    private suspend fun launch(client: TeamCodeClient, port: Int, token: String, runId: String?, mcpServers: List<String>, claudeLogin: Boolean, teamHooks: List<InstalledHook>, artifacts: Boolean, activity: Boolean, variables: Map<String, String>?, identity: String?, terminal: HeldTerminal, local: LocalSession?, features: List<String>): Int {
         val options = arguments.takeWhile { it != "--" }
         val guided = claudeGuided()
         val plugin = if (agent == "claude" && (guided || teamHooks.isNotEmpty())) try {
@@ -252,6 +252,10 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
         val todo = local?.let { TodoMcp(command, it.sessionId) }
         // The memory tools need no session: the capability of the server is enough.
         val memory = if (memoryServed(client)) MemoryMcp(command, local?.sessionId) else null
+        // The session tools act with the credential confined to the local session, through this launch's own proxy.
+        val sessions = local?.takeIf { sessionsUsable(it.client, features, terminal::report) }?.let {
+            SessionsMcp(command, it.sessionId, me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY in features)
+        }
         val ownSettings = options.any { it == "--settings" || it.startsWith("--settings=") }
         if (local != null && agent == "claude" && ownSettings) echo("Your own --settings replace TeamCode's hooks: the todo does not block a stop and ask_human does not wake the agent in this run.", err = true)
         val hooks = if (local == null || agent != "claude" || ownSettings || runId == null) emptyList() else cloudHookSettings(emptyList(),
@@ -260,7 +264,7 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
         try {
             val plan = agentLaunch(agent, arguments, port, token, plugin?.directory?.toString(), guidance.arguments, workload, runId, mcpServers,
                 claudeLogin, environment("ANTHROPIC_CUSTOM_HEADERS"), hookToken = plugin != null && guided, artifacts = artifactServer,
-                waits = waits, todo = todo, memory = memory, codexInstructions = codexInstructions, identity = identity)
+                waits = waits, todo = todo, memory = memory, sessions = sessions, codexInstructions = codexInstructions, identity = identity)
             val settings = hooks
             // The variables go first: TeamCode's own settings always win (the server already refuses their names).
             val environment = variables.orEmpty() + plan.environment + mapOf("TEAMCODE_ACTIVITY" to null) + guidance.environment
@@ -389,6 +393,32 @@ internal class TodoMcp(val command: String, val sessionId: String) {
 }
 
 /**
+ * `teamcode mcp sessions`, started by the agent itself as a stdio server beside a cloud, remote or local session: [command] is this TeamCode
+ * executable and [sessionId] the session it acts for, with the credential confined to it. [starts]: offer `start_session`.
+ */
+internal class SessionsMcp(val command: String, val sessionId: String, val starts: Boolean) {
+    init { require(Regex("[a-zA-Z0-9-]{1,36}").matches(sessionId)) { "Invalid session." } }
+}
+
+/**
+ * Whether to connect `teamcode mcp sessions` for a session whose credential is [client]: the server serves the tools ([features]
+ * has `sessions.mcp.v1`) and the credential may read the team directory. A credential from before the `sessions:session` scope gets
+ * a `403 credential_scope` on that read, and then the agent is not offered tools that would always be refused. The read changes nothing.
+ */
+internal suspend fun sessionsUsable(client: TeamCodeClient, features: List<String>, log: (String) -> Unit): Boolean {
+    if (me.nathanfallet.teamcode.api.models.SessionsMcpApi.CAPABILITY !in features) return false
+    return try {
+        kotlinx.coroutines.withTimeout(20_000) { client.teamSessions(limit = 1) }; true
+    } catch (error: kotlinx.coroutines.TimeoutCancellationException) { false }
+    catch (error: CancellationException) { throw error }
+    catch (error: me.nathanfallet.teamcode.client.TeamCodeException) {
+        if (error.code == "credential_scope") log("This session's credential cannot reach other sessions; the session tools are not connected.")
+        false
+    }
+    catch (_: Exception) { false }
+}
+
+/**
  * `teamcode mcp memory`, started by the agent itself as a stdio server: [command] is this TeamCode executable. It needs no session, only
  * the relay and its token, so a local run, a cloud session and a remote host session all have it when the server serves the memory.
  */
@@ -462,7 +492,7 @@ internal fun mcpLabel(server: String) = "teamcode-" + server.replace('.', '_')
 
 /** Null values remove inherited provider credentials without changing the parent environment or config files. */
 internal class AgentLaunch(val arguments: List<String>, val environment: Map<String, String?>)
-internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, token: String, guidancePlugin: String? = null, codexGuidance: List<String> = emptyList(), workload: String = "interactive", runId: String? = null, mcpServers: List<String> = emptyList(), claudeLogin: Boolean = false, inheritedHeaders: String? = null, hookToken: Boolean = guidancePlugin != null, artifacts: ArtifactsMcp? = null, codexInstructions: Boolean = true, identity: String? = null, waits: WaitsMcp? = null, workflow: WorkflowMcp? = null, todo: TodoMcp? = null, memory: MemoryMcp? = null): AgentLaunch {
+internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, token: String, guidancePlugin: String? = null, codexGuidance: List<String> = emptyList(), workload: String = "interactive", runId: String? = null, mcpServers: List<String> = emptyList(), claudeLogin: Boolean = false, inheritedHeaders: String? = null, hookToken: Boolean = guidancePlugin != null, artifacts: ArtifactsMcp? = null, codexInstructions: Boolean = true, identity: String? = null, waits: WaitsMcp? = null, workflow: WorkflowMcp? = null, todo: TodoMcp? = null, memory: MemoryMcp? = null, sessions: SessionsMcp? = null): AgentLaunch {
     require(agent in setOf("claude", "codex") && port in 1..65535 && token.length >= 32 && workload in setOf("interactive", "background"))
     require(runId == null || me.nathanfallet.teamcode.api.models.RunIdentifiers.isValid(runId))
     require(mcpServers.all { TeamCodeClient.MCP_SERVER_NAME.matches(it) })
@@ -487,15 +517,17 @@ internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, toke
     val todoArguments = todo?.let { listOf("mcp", "todo", "--session", it.sessionId) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
     // The memory tools reach the same proxy's memory relay, which relays the memory routes and nothing else.
     val memoryArguments = memory?.let { listOf("mcp", "memory") + (it.sessionId?.let { id -> listOf("--session", id) } ?: emptyList()) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
+    // The session tools reach the same proxy's sessions relay, which relays the directory, messages, devices and start requests only.
+    val sessionsArguments = sessions?.let { listOf("mcp", "sessions", "--session", it.sessionId) + (if (it.starts) listOf("--starts") else emptyList()) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
     val relay = "http://127.0.0.1:$port"
     // What TeamCode adds to the agent's instructions: who runs the session ([OwnerIdentity]), then the artifact and wait tools.
-    val instructions = listOfNotNull(identity, ARTIFACTS_INSTRUCTIONS.takeIf { artifacts != null }, WAITS_INSTRUCTIONS.takeIf { waits != null }, WORKFLOW_INSTRUCTIONS.takeIf { workflow != null }, me.nathanfallet.teamcode.cli.todo.TodoDocs.PROMPT.takeIf { todo != null }, me.nathanfallet.teamcode.cli.memory.MemoryDocs.PROMPT.takeIf { memory != null })
+    val instructions = listOfNotNull(identity, ARTIFACTS_INSTRUCTIONS.takeIf { artifacts != null }, WAITS_INSTRUCTIONS.takeIf { waits != null }, WORKFLOW_INSTRUCTIONS.takeIf { workflow != null }, me.nathanfallet.teamcode.cli.todo.TodoDocs.PROMPT.takeIf { todo != null }, me.nathanfallet.teamcode.cli.memory.MemoryDocs.PROMPT.takeIf { memory != null }, me.nathanfallet.teamcode.cli.sessions.SessionsDocs.PROMPT.takeIf { sessions != null })
         .joinToString("\n\n").ifEmpty { null }
     // Agent options go before a literal "--" delimiter, and after the caller's own options because
     // Claude Code's --mcp-config is variadic and would otherwise swallow a following prompt argument.
     val delimiter = arguments.indexOf("--").let { if (it < 0) arguments.size else it }
     return if (agent == "claude") {
-        val mcpConfig = if (mcp.isEmpty() && artifacts == null && waits == null && workflow == null && todo == null && memory == null) emptyList() else listOf("--mcp-config", buildJsonObject {
+        val mcpConfig = if (mcp.isEmpty() && artifacts == null && waits == null && workflow == null && todo == null && memory == null && sessions == null) emptyList() else listOf("--mcp-config", buildJsonObject {
             putJsonObject("mcpServers") {
                 for ((label, server) in mcp) putJsonObject(label) {
                     put("type", "http"); put("url", mcpUrl(server))
@@ -527,6 +559,11 @@ internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, toke
                     putJsonArray("args") { memoryArguments!!.forEach { add(it) } }
                     putJsonObject("env") { put("TEAMCODE_MEMORY_URL", relay); put("TEAMCODE_MEMORY_TOKEN", "\${TEAMCODE_MCP_TOKEN}"); put("TEAMCODE_MEMORY_TOKEN_VAR", "TEAMCODE_MEMORY_TOKEN") }
                 }
+                if (sessions != null) putJsonObject(me.nathanfallet.teamcode.cli.sessions.SessionsDocs.LABEL) {
+                    put("type", "stdio"); put("command", sessions.command)
+                    putJsonArray("args") { sessionsArguments!!.forEach { add(it) } }
+                    putJsonObject("env") { put("TEAMCODE_SESSIONS_URL", relay); put("TEAMCODE_SESSIONS_TOKEN", "\${TEAMCODE_MCP_TOKEN}"); put("TEAMCODE_SESSIONS_TOKEN_VAR", "TEAMCODE_SESSIONS_TOKEN") }
+                }
             }
         }.toString())
         // Logged in with claude.ai, Claude Code keeps that login, as under TeamClaude: an environment credential
@@ -548,7 +585,7 @@ internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, toke
         AgentLaunch((guidancePlugin?.let { listOf("--plugin-dir", it) }.orEmpty()) + options + artifactOptions + mcpConfig + arguments.drop(delimiter), claudeProviderOverrides + mapOf(
         "TEAMCODE_HOOK_TOKEN" to if (guidancePlugin != null && hookToken) token else null,
         "TEAMCODE_RUN_ID" to runId,
-        "TEAMCODE_MCP_TOKEN" to if (mcp.isNotEmpty() || artifacts != null || waits != null || workflow != null || todo != null || memory != null) token else null,
+        "TEAMCODE_MCP_TOKEN" to if (mcp.isNotEmpty() || artifacts != null || waits != null || workflow != null || todo != null || memory != null || sessions != null) token else null,
         "ANTHROPIC_BASE_URL" to origin,
         "ANTHROPIC_AUTH_TOKEN" to if (keepLogin) null else token,
         "ANTHROPIC_CUSTOM_HEADERS" to headers,
@@ -568,6 +605,8 @@ internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, toke
                 "args=[${todoArguments!!.joinToString(",") { toml(it) }}],env={TEAMCODE_TODO_URL=${toml(relay)},TEAMCODE_TODO_TOKEN_VAR=\"TEAMCODE_LOCAL_TOKEN\"},env_vars=[\"TEAMCODE_LOCAL_TOKEN\"]}")) +
             (if (memory == null) emptyList() else listOf("-c", "mcp_servers.${me.nathanfallet.teamcode.cli.memory.MemoryDocs.LABEL}={command=${toml(memory.command)}," +
                 "args=[${memoryArguments!!.joinToString(",") { toml(it) }}],env={TEAMCODE_MEMORY_URL=${toml(relay)},TEAMCODE_MEMORY_TOKEN_VAR=\"TEAMCODE_LOCAL_TOKEN\"},env_vars=[\"TEAMCODE_LOCAL_TOKEN\"]}")) +
+            (if (sessions == null) emptyList() else listOf("-c", "mcp_servers.${me.nathanfallet.teamcode.cli.sessions.SessionsDocs.LABEL}={command=${toml(sessions.command)}," +
+                "args=[${sessionsArguments!!.joinToString(",") { toml(it) }}],env={TEAMCODE_SESSIONS_URL=${toml(relay)},TEAMCODE_SESSIONS_TOKEN_VAR=\"TEAMCODE_LOCAL_TOKEN\"},env_vars=[\"TEAMCODE_LOCAL_TOKEN\"]}")) +
             // Codex has no artifact tool of its own; it only gets the instructions, unless the caller set its own
             // developer instructions, which an override would replace.
             (if (instructions == null || !codexInstructions || hasCodexOverride(arguments, "developer_instructions")) emptyList()
