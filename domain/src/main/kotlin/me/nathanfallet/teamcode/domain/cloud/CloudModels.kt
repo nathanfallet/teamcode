@@ -378,6 +378,20 @@ data class CloudSessionQuery(
 )
 data class CloudSessionPage(val sessions: List<CloudSession>, val nextBeforeId: String?)
 
+/**
+ * A page of the team directory (docs/cloud-sessions.md, "Team directory"): the sessions of every member that still run or are
+ * paused, [owner] naming one member (an id) or null for all, newest first, keyset paged by [beforeId].
+ */
+data class CloudDirectoryQuery(val owner: String? = null, val beforeId: String? = null, val limit: Int = 50)
+
+/** What the directory shows of a session, and nothing more: no state, device, folder, transcript or todo. */
+data class CloudDirectoryEntry(val id: String, val name: String, val ownerId: String, val ownerUsername: String?, val createdAt: Long)
+data class CloudDirectoryPage(val sessions: List<CloudDirectoryEntry>, val nextBeforeId: String?)
+
+/** The states the directory lists: a session that runs, will run or is paused. Not ended, failed or changing owner. */
+val DIRECTORY_STATES: Set<CloudSessionState> = setOf(CloudSessionState.CREATING, CloudSessionState.PREPARING, CloudSessionState.READY,
+    CloudSessionState.ACTIVE, CloudSessionState.PAUSING, CloudSessionState.PAUSED, CloudSessionState.RESUMING)
+
 data class CloudSessionDraft(
     val name: String,
     val profileId: String,

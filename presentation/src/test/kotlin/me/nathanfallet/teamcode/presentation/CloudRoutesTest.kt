@@ -7,6 +7,7 @@ import io.ktor.http.*
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.json.*
 import me.nathanfallet.teamcode.api.Serialization
 import me.nathanfallet.teamcode.api.models.*
 import me.nathanfallet.teamcode.client.TeamCodeClient
@@ -50,7 +51,7 @@ class CloudRoutesTest {
         override suspend fun find(teamId: String, id: String) = sessions[id]
         override suspend fun list(teamId: String, query: CloudSessionQuery) =
             CloudSessionPage(sessions.values.filter { query.owner == null || it.ownerId == query.owner }.filter { s -> query.labels.all { (k, v) -> s.labels[k] == v } }
-                .filter { query.kinds.isEmpty() || it.kind in query.kinds }, null)
+                .filter { query.kinds.isEmpty() || it.kind in query.kinds }.filter { query.states.isEmpty() || it.state in query.states }, null)
         override suspend fun executions(teamId: String, sessionId: String) = emptyList<CloudExecution>()
         val runs = mutableMapOf<Pair<String, Int>, CloudExecution>()
         override suspend fun execution(sessionId: String, epoch: Int): CloudExecution? = runs[sessionId to epoch]
@@ -145,6 +146,57 @@ class CloudRoutesTest {
         suspend fun profiles(query: String) = client.get("/api/v1/cloud/profiles$query") { bearerAuth("admin-cloud") }
         assertEquals(listOf("profile-id"), Serialization.json.decodeFromString<List<CloudProfileView>>(profiles("?member=colleague").bodyAsText()).map { it.id })
         assertTrue("invalid_effective_member" in profiles("?member=zzzz").bodyAsText())
+    }
+
+    @Test fun theTeamDirectoryShowsEveryMembersLiveSessionsWithIdNameOwnerAndCreationOnly() = testApplication {
+        val store = Store()
+        application { configureGateway(gateway, team = team(), cloudSessions = CloudSessionService(store), cloudAdmin = CloudAdministrationService(Admin(), FakeCluster), publicOrigin = "http://localhost") }
+        suspend fun create(token: String, key: String, name: String) = Serialization.json.decodeFromString<CloudSessionView>(client.post("/api/v1/cloud/sessions") {
+            bearerAuth(token); contentType(ContentType.Application.Json); header(CloudHeaders.IDEMPOTENCY_KEY, key)
+            setBody("""{"name":"$name","profileId":"${if (token == "admin") "reserved-id" else "profile-id"}"}""")
+        }.bodyAsText())
+        val mine = create("colleague", "d1", "Fix the quota race")
+        val theirs = create("admin", "d2", "Review PR 284")
+        val ended = create("admin", "d3", "Old work")
+        val failed = create("admin", "d4", "Broken")
+        store.sessions[theirs.id] = store.sessions.getValue(theirs.id).copy(state = CloudSessionState.PAUSED)
+        store.sessions[ended.id] = store.sessions.getValue(ended.id).copy(state = CloudSessionState.TERMINATED)
+        store.sessions[failed.id] = store.sessions.getValue(failed.id).copy(state = CloudSessionState.FAILED)
+        assertTrue(CloudSessionDirectory.CAPABILITY in Serialization.json.decodeFromString<Capabilities>(client.get("/api/v1/capabilities") { bearerAuth("colleague") }.bodyAsText()).features)
+
+        val response = client.get("/api/v1/cloud/sessions?scope=team") { bearerAuth("colleague") }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val entries = Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("sessions").jsonArray.map { it.jsonObject }
+        assertEquals(setOf(mine.id, theirs.id), entries.map { it.getValue("id").jsonPrimitive.content }.toSet(), "Running and paused sessions of every member; never ended or failed ones")
+        entries.forEach { assertEquals(setOf("id", "name", "ownerId", "ownerUsername", "createdAt"), it.keys, "Nothing else of a session is shown") }
+        val other = entries.single { it.getValue("id").jsonPrimitive.content == theirs.id }
+        assertEquals("Review PR 284" to "admin", other.getValue("name").jsonPrimitive.content to other.getValue("ownerUsername").jsonPrimitive.content)
+
+        val sdk = TeamCodeClient("http://localhost", { "colleague-read" }) { config -> createClient { config(this); install(HttpTimeout) { socketTimeoutMillis = null } } }
+        try {
+            assertEquals(listOf(theirs.id), sdk.teamSessions(owner = "admin").sessions.map { it.id }, "The owner is named by username")
+            assertEquals(listOf(theirs.id), sdk.teamSessions(owner = "admin-id").sessions.map { it.id }, "or by id")
+            assertEquals(emptyList(), sdk.teamSessions(owner = "nobody").sessions, "A name nobody has lists nothing")
+            assertEquals(setOf(mine.id, theirs.id), sdk.teamSessions().sessions.map { it.id }.toSet(), "A cloud:read key reads it")
+        } finally { sdk.close() }
+
+        // Seeing a session in the directory opens nothing else of it.
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/cloud/sessions/${theirs.id}") { bearerAuth("colleague") }.status)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/cloud/sessions/${theirs.id}/executions") { bearerAuth("colleague") }.status)
+        assertEquals(HttpStatusCode.NotFound, client.post("/api/v1/cloud/sessions/${theirs.id}/resume") { bearerAuth("colleague") }.status)
+        // The default list is unchanged: own sessions only, and naming another member is still refused.
+        assertEquals(listOf(mine.id), Serialization.json.decodeFromString<CloudSessionPageView>(client.get("/api/v1/cloud/sessions") { bearerAuth("colleague") }.bodyAsText()).sessions.map { it.id })
+        assertEquals(listOf(mine.id), Serialization.json.decodeFromString<CloudSessionPageView>(client.get("/api/v1/cloud/sessions?scope=own") { bearerAuth("colleague") }.bodyAsText()).sessions.map { it.id })
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/cloud/sessions?owner=admin-id") { bearerAuth("colleague") }.status)
+        // A filter on what the directory does not show would reveal it.
+        for (query in listOf("state=paused", "label=a=b", "kind=remote")) {
+            val refused = client.get("/api/v1/cloud/sessions?scope=team&$query") { bearerAuth("colleague") }
+            assertEquals(HttpStatusCode.BadRequest, refused.status, query)
+            assertTrue("invalid_query" in refused.bodyAsText(), query)
+        }
+        assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/cloud/sessions?scope=everyone") { bearerAuth("colleague") }.status)
+        assertEquals(HttpStatusCode.BadRequest, client.get("/api/v1/cloud/sessions?scope=team&limit=51") { bearerAuth("colleague") }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/cloud/sessions?scope=team") { bearerAuth("service-admin") }.status, "A key without a cloud scope")
     }
 
     @Test fun sessionsRequireInteractiveCallersIdempotencyAndAdministratorDelegation() = testApplication {

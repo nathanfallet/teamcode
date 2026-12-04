@@ -214,6 +214,19 @@ internal fun Route.cloudRoutes(sessions: CloudSessionService, admin: CloudAdmini
         get("/sessions") {
             val q = call.request.queryParameters
             fun single(name: String) = q.getAll(name)?.let { it.singleOrNull() ?: throw TeamFailure("invalid_query", 400, "Send $name at most once.") }
+            when (single("scope")) {
+                null, "own" -> Unit
+                CloudSessionDirectory.TEAM_SCOPE -> {
+                    // The team directory shows id, name, owner and creation date only: a filter on what it does not show
+                    // (state, label, kind) would tell it anyway, so none is accepted.
+                    if (listOf("state", "label", "kind").any { q.contains(it) })
+                        throw TeamFailure("invalid_query", 400, "The team directory takes owner, before and limit only.")
+                    val limit = single("limit")?.let { it.toIntOrNull() ?: throw TeamFailure("invalid_limit", 400, "Use a page size between 1 and 50.") } ?: 50
+                    val page = sessions.directory(call.principal, single("owner"), single("before"), limit)
+                    return@get call.respond(CloudSessionDirectoryPageView(page.sessions.map { CloudSessionDirectoryEntryView(it.id, it.name, it.ownerId, it.ownerUsername, it.createdAt) }, page.nextBeforeId))
+                }
+                else -> throw TeamFailure("invalid_query", 400, "Use scope=own or scope=team.")
+            }
             val states = q.getAll("state").orEmpty().map { value -> CloudSessionState.entries.find { it.wire == value } ?: throw TeamFailure("invalid_state", 400, "Unknown session state.") }.toSet()
             val labels = LabelRules.parseFilter(q.getAll("label").orEmpty())
             val owner = single("owner")?.let { if (it == "all") "*" else it }

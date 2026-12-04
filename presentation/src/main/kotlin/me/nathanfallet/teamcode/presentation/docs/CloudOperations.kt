@@ -234,9 +234,14 @@ private fun ApiCatalog.cloudSessions() {
         operationId = "listCloudSessions"; tag(ApiTags.CLOUD_SESSIONS)
         summary = "List cloud sessions"
         description = "The caller's sessions, newest first, 50 per page by default. Only the caller's own " +
-            "sessions are listed: `owner` naming another member, or `all`, is `403`, administrators included. Page with `before` = `nextBefore`."
+            "sessions are listed: `owner` naming another member, or `all`, is `403`, administrators included. Page with `before` = `nextBefore`. " +
+            "With `scope=team` (capability `cloud.sessions.directory.v1`), the team directory instead: every member's sessions that run or are " +
+            "paused (not `terminated`, `failed` or `transferring`), of every kind, as a `CloudSessionDirectoryPageView` whose entries carry " +
+            "`id`, `name`, `ownerId`, `ownerUsername` and `createdAt` and nothing else. Any member reads it; it opens no other route on " +
+            "another member's session. It takes `owner` (a member id or username; one nobody has lists nothing), `before` and `limit` only."
         parameters {
-            queryText("owner", "The caller's own identifier (the default).")
+            queryText("scope", "`own` (the default) or `team` for the team directory.")
+            queryText("owner", "The caller's own identifier (the default). With `scope=team`, any member's id or username.")
             queryList("state", "Only these states: `creating`, `preparing`, `ready`, `active`, `pausing`, `paused`, `resuming`, `transferring`, `terminated`, `failed`.")
             queryList("label", "Only sessions with these labels, each as `key=value`.")
             queryList("kind", "Only these kinds: `cloud` (a pod), `remote` (a member's device) or `local` (a member's `teamcode run`). Without it, `cloud` only, so a client that predates remote sessions never receives one.")
@@ -244,8 +249,8 @@ private fun ApiCatalog.cloudSessions() {
             queryNumber("limit", "The page size, 1 to 50.")
         }
         responses {
-            ok<CloudSessionPageView>("A page of sessions.")
-            badRequest("An invalid filter or limit (`invalid_query`, `invalid_state`, `invalid_label`, `invalid_kind`, `invalid_limit`).")
+            ok<CloudSessionPageView>("A page of sessions; with `scope=team`, a `CloudSessionDirectoryPageView`.")
+            badRequest("An invalid filter or limit (`invalid_query`, `invalid_state`, `invalid_label`, `invalid_kind`, `invalid_limit`), an unknown `before` (`invalid_cursor`), or `state`, `label` or `kind` with `scope=team` (`invalid_query`).")
         }
     }
     get("/api/v1/cloud/sessions/{id}") {
