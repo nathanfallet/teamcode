@@ -46,7 +46,7 @@ jobs:
       - run: python3 scripts/check-module-graph.py
       - run: python3 -m unittest discover -s scripts -p 'test_acceptance_*.py'
       - run: python3 -m unittest discover -s scripts -p 'test_release_*.py'
-      - run: ./gradlew :api:jvmTest :client:jvmTest :client:testAndroidHostTest :api:compileAndroidMain :domain:test :infrastructure:test :presentation:test :config:jvmTest :cli:jvmTest :app:test :mcp:test :push:jvmTest :app:buildFatJar :mcp:buildFatJar
+      - run: scripts/gradle-ci.sh :api:jvmTest :client:jvmTest :client:testAndroidHostTest :api:compileAndroidMain :domain:test :infrastructure:test :presentation:test :config:jvmTest :cli:jvmTest :app:test :mcp:test :push:jvmTest :app:buildFatJar :mcp:buildFatJar
       - run: python3 scripts/smoke-replicas.py --jar app/build/libs/app-all.jar
       - run: python3 scripts/smoke-mcp-stdio.py --jar app/build/libs/app-all.jar --host-jar mcp/build/libs/mcp-all.jar --fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -69,7 +69,7 @@ jobs:
       - name: Install the Android platform the app compiles against
         # `yes` ends on SIGPIPE once sdkmanager exits; that status must not fail the step under pipefail.
         run: '{ yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" > /dev/null'
-      - run: ./gradlew :companion:jvmTest :companion-desktop:test :companion:testAndroidHostTest :companion-android:assembleDebug
+      - run: scripts/gradle-ci.sh :companion:jvmTest :companion-desktop:test :companion:testAndroidHostTest :companion-android:assembleDebug
   helm:
     timeout-minutes: 10
     runs-on: ubuntu-latest
@@ -128,7 +128,7 @@ jobs:
       # The TeamCode Push relay (push/README.md): a native linuxX64 binary in a Debian image, amd64 only (Cloud Run),
       # checked before anything is pushed and pushed with the same tags.
       - name: Build the MCP host jar and the push relay binary
-        run: ./gradlew :mcp:buildFatJar :push:linkReleaseExecutableLinuxX64
+        run: scripts/gradle-ci.sh :mcp:buildFatJar :push:linkReleaseExecutableLinuxX64
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the MCP host image for amd64 and check its contract
@@ -143,13 +143,13 @@ jobs:
           python3 scripts/smoke-push-relay.py teamcode-push:contract
       - name: Build the image without pushing
         if: ${{ !((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release && inputs.full_validation && github.ref == 'refs/heads/main')) }}
-        run: ./gradlew :app:buildImage -PimagePlatforms=amd64 "-PimageTags=${IMAGE_TAGS}"
+        run: scripts/gradle-ci.sh :app:buildImage -PimagePlatforms=amd64 "-PimageTags=${IMAGE_TAGS}"
       - name: Build and push the multi-architecture image
         if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release && inputs.full_validation && github.ref == 'refs/heads/main') }}
         env:
           DOCKER_HUB_USERNAME: nathanfallet
           DOCKER_HUB_PASSWORD: ${{ secrets.DOCKER_HUB_PASSWORD }}
-        run: ./gradlew :app:publishImage "-PimageTags=${IMAGE_TAGS}"
+        run: scripts/gradle-ci.sh :app:publishImage "-PimageTags=${IMAGE_TAGS}"
       - name: Push the multi-architecture MCP host image
         if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release && inputs.full_validation && github.ref == 'refs/heads/main') }}
         env:
@@ -200,7 +200,7 @@ jobs:
             echo "NATIVE_ASSET=$asset"
             echo "TEAMCODE_VERSION=${ORG_GRADLE_PROJECT_teamcodeVersion}"
           } >> "$GITHUB_ENV"
-      - run: ./gradlew ":cli:linkReleaseExecutable${NATIVE_TARGET}" ":cli:linkDebugTest${NATIVE_TARGET}" ":config:linkDebugTest${NATIVE_TARGET}" :app:buildFatJar
+      - run: scripts/gradle-ci.sh ":cli:linkReleaseExecutable${NATIVE_TARGET}" ":cli:linkDebugTest${NATIVE_TARGET}" ":config:linkDebugTest${NATIVE_TARGET}" :app:buildFatJar
       - run: '"cli/build/bin/${NATIVE_DIRECTORY}/debugTest/test.kexe"'
       - run: '"config/build/bin/${NATIVE_DIRECTORY}/debugTest/test.kexe"'
       - run: python3 scripts/smoke-release-verification.py --binary "cli/build/bin/${NATIVE_DIRECTORY}/releaseExecutable/teamcode.kexe"
@@ -238,7 +238,7 @@ jobs:
           path: cli/build/bin/${{ env.NATIVE_DIRECTORY }}/releaseExecutable/teamcode.kexe
           retention-days: 7
       - name: Compile a distinct version of the same source for installation acceptance
-        run: ./gradlew "-PteamcodeVersion=$TEAMCODE_INSTALLATION_VERSION" ":cli:linkReleaseExecutable${NATIVE_TARGET}"
+        run: scripts/gradle-ci.sh "-PteamcodeVersion=$TEAMCODE_INSTALLATION_VERSION" ":cli:linkReleaseExecutable${NATIVE_TARGET}"
       - name: Stage the actual installation-baseline executable
         run: python3 scripts/release-bundle.py stage --binary "cli/build/bin/${NATIVE_DIRECTORY}/releaseExecutable/teamcode.kexe" --target "$NATIVE_ASSET" --version "$TEAMCODE_INSTALLATION_VERSION" --commit "$GITHUB_SHA" --output installation-dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -324,7 +324,7 @@ jobs:
           cache-provider: basic
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
-      - run: ./gradlew ":cli:linkReleaseExecutable${NATIVE_TARGET}" ":cli:linkDebugTest${NATIVE_TARGET}"
+      - run: scripts/gradle-ci.sh ":cli:linkReleaseExecutable${NATIVE_TARGET}" ":cli:linkDebugTest${NATIVE_TARGET}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: candidate-tests-${{ matrix.asset }}
@@ -336,7 +336,7 @@ jobs:
           path: cli/build/bin/${{ matrix.directory }}/releaseExecutable/teamcode.kexe
           retention-days: 1
       - name: Compile the distinct installation-baseline version
-        run: ./gradlew "-PteamcodeVersion=$TEAMCODE_INSTALLATION_VERSION" ":cli:linkReleaseExecutable${NATIVE_TARGET}"
+        run: scripts/gradle-ci.sh "-PteamcodeVersion=$TEAMCODE_INSTALLATION_VERSION" ":cli:linkReleaseExecutable${NATIVE_TARGET}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installation-candidate-${{ matrix.asset }}
@@ -594,7 +594,7 @@ jobs:
             windows-*) tasks=(packageMsi) ;;
             linux-*) tasks=(createDistributable packageDeb packageRpm) ;;
           esac
-          ./gradlew "${tasks[@]/#/:companion-desktop:}" "-PteamcodeInstallShSha256=$INSTALL_SH_SHA256" "-PteamcodeInstallPs1Sha256=$INSTALL_PS1_SHA256"
+          scripts/gradle-ci.sh "${tasks[@]/#/:companion-desktop:}" "-PteamcodeInstallShSha256=$INSTALL_SH_SHA256" "-PteamcodeInstallPs1Sha256=$INSTALL_PS1_SHA256"
       - name: Check that no jar of the macOS app hides an unsigned native library
         if: runner.os == 'macOS' && env.DESKTOP_SIGNED == 'true'
         env:
