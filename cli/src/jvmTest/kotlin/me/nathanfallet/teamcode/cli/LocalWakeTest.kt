@@ -33,6 +33,20 @@ class LocalWakeTest {
         assertEquals(null, api.requests.first().sessionId, "The credential names the session")
     }
 
+    @Test fun aMessageFromAnotherSessionGoesWithTheTodosBlock() = runBlocking {
+        val message = "[TeamCode session message]\nfrom: ada\nsession: \"Ship the API\" (s2)\nmessage: m1\n\nThe API moved to 8081."
+        val api = Wake(mutableListOf(Result.success(TodoWakeView(false, listOf(message)))))
+        val pending = TodoStop.pending(api)
+        assertEquals(listOf(message), pending)
+        assertEquals(0L, api.requests.single().waitMillis, "Only what is queued: the server never waits")
+        val block = """{"decision":"block","reason":"Item a is not done."}"""
+        val json = Json.parseToJsonElement(TodoStop.withMessages(block, pending)).jsonObject
+        assertEquals("block", json["decision"]!!.jsonPrimitive.content)
+        assertEquals("Item a is not done.\n\n$message", json["reason"]!!.jsonPrimitive.content)
+        assertEquals(block, TodoStop.withMessages(block, emptyList()))
+        assertEquals(emptyList(), TodoStop.pending(Wake(mutableListOf(Result.failure(IllegalStateException("down"))))), "A server that cannot be asked leaves them queued")
+    }
+
     @Test fun noOpenWaitLetsTheStopStand() = runBlocking {
         val api = Wake(mutableListOf(Result.success(TodoWakeView(false))))
         assertNull(TodoStop.hold(api, 120_000))

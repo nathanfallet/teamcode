@@ -254,7 +254,8 @@ private class LaunchAgent(private val agent: String) : SuspendingCliktCommand(na
         val memory = if (memoryServed(client)) MemoryMcp(command, local?.sessionId) else null
         // The session tools act with the credential confined to the local session, through this launch's own proxy.
         val sessions = local?.takeIf { sessionsUsable(it.client, features, terminal::report) }?.let {
-            SessionsMcp(command, it.sessionId, me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY in features)
+            // Codex runs no Stop hook: it reads what other sessions write with `list_messages`; Claude Code's hook hands it over at each stop.
+            SessionsMcp(command, it.sessionId, me.nathanfallet.teamcode.api.models.CloudSessionStarts.CAPABILITY in features, inbox = agent == "codex")
         }
         val ownSettings = options.any { it == "--settings" || it.startsWith("--settings=") }
         if (local != null && agent == "claude" && ownSettings) echo("Your own --settings replace TeamCode's hooks: the todo does not block a stop and ask_human does not wake the agent in this run.", err = true)
@@ -394,9 +395,10 @@ internal class TodoMcp(val command: String, val sessionId: String) {
 
 /**
  * `teamcode mcp sessions`, started by the agent itself as a stdio server beside a cloud, remote or local session: [command] is this TeamCode
- * executable and [sessionId] the session it acts for, with the credential confined to it. [starts]: offer `start_session`.
+ * executable and [sessionId] the session it acts for, with the credential confined to it. [starts]: offer `start_session`. [inbox]: offer
+ * `list_messages`, for a local Codex run, which no Stop hook hands its messages to.
  */
-internal class SessionsMcp(val command: String, val sessionId: String, val starts: Boolean) {
+internal class SessionsMcp(val command: String, val sessionId: String, val starts: Boolean, val inbox: Boolean = false) {
     init { require(Regex("[a-zA-Z0-9-]{1,36}").matches(sessionId)) { "Invalid session." } }
 }
 
@@ -518,10 +520,10 @@ internal fun agentLaunch(agent: String, arguments: List<String>, port: Int, toke
     // The memory tools reach the same proxy's memory relay, which relays the memory routes and nothing else.
     val memoryArguments = memory?.let { listOf("mcp", "memory") + (it.sessionId?.let { id -> listOf("--session", id) } ?: emptyList()) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
     // The session tools reach the same proxy's sessions relay, which relays the directory, messages, devices and start requests only.
-    val sessionsArguments = sessions?.let { listOf("mcp", "sessions", "--session", it.sessionId) + (if (it.starts) listOf("--starts") else emptyList()) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
+    val sessionsArguments = sessions?.let { listOf("mcp", "sessions", "--session", it.sessionId) + (if (it.starts) listOf("--starts") else emptyList()) + (if (it.inbox) listOf("--inbox") else emptyList()) + (runId?.let { id -> listOf("--run", id) } ?: emptyList()) }
     val relay = "http://127.0.0.1:$port"
     // What TeamCode adds to the agent's instructions: who runs the session ([OwnerIdentity]), then the artifact and wait tools.
-    val instructions = listOfNotNull(identity, ARTIFACTS_INSTRUCTIONS.takeIf { artifacts != null }, WAITS_INSTRUCTIONS.takeIf { waits != null }, WORKFLOW_INSTRUCTIONS.takeIf { workflow != null }, me.nathanfallet.teamcode.cli.todo.TodoDocs.PROMPT.takeIf { todo != null }, me.nathanfallet.teamcode.cli.memory.MemoryDocs.PROMPT.takeIf { memory != null }, me.nathanfallet.teamcode.cli.sessions.SessionsDocs.PROMPT.takeIf { sessions != null })
+    val instructions = listOfNotNull(identity, ARTIFACTS_INSTRUCTIONS.takeIf { artifacts != null }, WAITS_INSTRUCTIONS.takeIf { waits != null }, WORKFLOW_INSTRUCTIONS.takeIf { workflow != null }, me.nathanfallet.teamcode.cli.todo.TodoDocs.PROMPT.takeIf { todo != null }, me.nathanfallet.teamcode.cli.memory.MemoryDocs.PROMPT.takeIf { memory != null }, me.nathanfallet.teamcode.cli.sessions.SessionsDocs.PROMPT.takeIf { sessions != null }, me.nathanfallet.teamcode.cli.sessions.SessionsDocs.INBOX.takeIf { sessions?.inbox == true })
         .joinToString("\n\n").ifEmpty { null }
     // Agent options go before a literal "--" delimiter, and after the caller's own options because
     // Claude Code's --mcp-config is variadic and would otherwise swallow a following prompt argument.

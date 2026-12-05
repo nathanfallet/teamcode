@@ -46,6 +46,15 @@ class SessionsLaunchTest {
         assertFalse(launch.arguments.any { it.contains(token) })
     }
 
+    @Test fun aLocalCodexRunIsToldToReadItsMessages() {
+        val launch = agentLaunch("codex", listOf("exec"), 4242, token, sessions = SessionsMcp("/opt/teamcode/teamcode", session, starts = false, inbox = true))
+        val overrides = launch.arguments.zipWithNext().filter { it.first == "-c" }.map { it.second }
+        assertTrue("\"--inbox\"" in overrides.single { it.startsWith("mcp_servers.teamcode_sessions=") })
+        assertTrue("`list_messages`" in overrides.single { it.startsWith("developer_instructions=") })
+        val claude = agentLaunch("claude", listOf("-p", "hi"), 4242, token, sessions = SessionsMcp("/opt/teamcode/teamcode", session, starts = false))
+        assertFalse(claude.arguments.any { "--inbox" in it || "list_messages" in it }, "Claude Code's Stop hook hands the messages over")
+    }
+
     @Test fun withoutTheSessionsServerNothingIsAdded() {
         assertFalse(agentLaunch("claude", listOf("-p", "hi"), 4242, token).arguments.any { "teamcode_sessions" in it || "send_message" in it })
         assertFalse(agentLaunch("codex", listOf("exec"), 4242, token).arguments.any { "teamcode_sessions" in it })

@@ -23,15 +23,19 @@ import kotlin.uuid.Uuid
  * to them, lists its owner's devices and asks to start a session on one. It talks to the launcher's loopback relay ([client]),
  * which acts with the credential confined to the session and relays these calls only; who may do what is the server's decision.
  * [starts]: the server lets a session start sessions (`cloud.sessions.start-requests.v1`); without it the tool is not listed.
- * [newKey] makes the `Idempotency-Key` of each start and the `clientMessageId` of each message.
+ * [inbox]: the agent reads its messages itself (`list_messages`, a local Codex run). [newKey] makes the `Idempotency-Key` of each start and the `clientMessageId` of each message.
  */
 internal class SessionsMcpServer(
     private val client: TeamCodeClient,
     private val sessionId: String,
     private val starts: Boolean,
+    /** A local Codex run, which nothing hands its messages to: offer `list_messages` ([SessionsDocs.INBOX]). */
+    private val inbox: Boolean = false,
     private val newKey: () -> String = { Uuid.random().toString() },
 ) {
-    private val tools = if (starts) TOOLS else JsonArray(TOOLS.filter { it.jsonObject["name"]?.jsonPrimitive?.content != "start_session" })
+    private val tools = JsonArray(TOOLS.filter { tool ->
+        when (tool.jsonObject["name"]?.jsonPrimitive?.content) { "start_session" -> starts; "list_messages" -> inbox; else -> true }
+    })
     private val toolNames = tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet()
 
     /** Handles one JSON-RPC line; null for a notification, which gets no answer. */
@@ -61,7 +65,7 @@ internal class SessionsMcpServer(
             put("protocolVersion", requested?.takeIf { it in MCP_PROTOCOL_VERSIONS } ?: MCP_PROTOCOL_VERSIONS.first())
             putJsonObject("capabilities") { putJsonObject("tools") { put("listChanged", false) } }
             putJsonObject("serverInfo") { put("name", "teamcode-sessions"); put("version", VERSION) }
-            put("instructions", SessionsDocs.INSTRUCTIONS)
+            put("instructions", SessionsDocs.INSTRUCTIONS + if (inbox) "\n" + SessionsDocs.INBOX else "")
         }
     }
 
@@ -70,6 +74,7 @@ internal class SessionsMcpServer(
             "list_sessions" -> listSessions(arguments)
             "send_message" -> send(arguments)
             "list_devices" -> listDevices()
+            "list_messages" -> listMessages()
             else -> start(arguments)
         }
     } catch (error: CancellationException) {
@@ -154,6 +159,15 @@ internal class SessionsMcpServer(
         }.toString())
     }
 
+    /**
+     * What was queued for this session (messages from other sessions, a wait's answer), handed over once: the same read as the Stop
+     * hook of a local Claude Code run, through the launch's todo relay (`POST /todos/session/wake` with `waitMillis` 0, which never waits).
+     */
+    private suspend fun listMessages(): JsonObject {
+        val messages = client.todoWake(TodoWakeRequest(null, 0)).messages
+        return McpTools.text(if (messages.isEmpty()) "No new message." else messages.joinToString("\n\n---\n\n"))
+    }
+
     private suspend fun start(arguments: JsonObject): JsonObject {
         val name = required(arguments, "name").also { if (it.length > 200) throw CliUserException("name is at most 200 characters.") }
         val message = required(arguments, "message")
@@ -216,6 +230,8 @@ internal class SessionsMcpServer(
             })
             tool("list_devices", "Your owner's devices: id, name, platform, whether they are online, the sessions they host (running and paused) and the folders they publish (id, name). " +
                 "`thisDevice` marks the one this session runs on. A session can be started only on an online device, in one of its folders.", schema(emptyList()) {})
+            tool("list_messages", "The messages that reached this session since you last looked: from other sessions, and the answers to your waits. Each is shown once. " +
+                "Nothing brings them to you on its own: call it when you finish a step, before you end your turn, and when you are told a message arrived.", schema(emptyList()) {})
             tool("start_session", "${SessionsDocs.EXCEPTIONAL} Starts a session on one of your owner's devices (default: this session's device and folder), with `message` as its " +
                 "first message. Unless your owner approves this session's actions in advance, they are asked first: the answer returns a waitId, and their decision wakes you. " +
                 "The new session's permissions are at most this session's.", schema(listOf("name", "message")) {

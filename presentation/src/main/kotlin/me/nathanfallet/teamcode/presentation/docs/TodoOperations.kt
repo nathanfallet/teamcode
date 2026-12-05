@@ -96,9 +96,10 @@ internal fun ApiCatalog.todoOperations() {
     }
     post("/api/v1/todos/session/wake") {
         operationId = "wakeTodoSession"; tag(ApiTags.TODOS)
-        summary = "What the waits of a local run's session have to say"
+        summary = "What was queued for a local run's session"
         description = "Asked by the Stop hook of a local `teamcode run` (`teamcode cloud todo-stop --wake`, `cloud.sessions.local.v1`), after the stop passed because a wait of the session is open: it holds the request for up to `waitMillis` (at most 30 000) and answers as soon as the answer to a wait arrives, which it hands over once (`messages`, oldest first, each a `[TeamCode wait answered]` message). " +
-            "`open` says a wait of the session is still open, so the hook goes on holding the agent. A session that is not a local session, has ended or has no open wait answers `open: false` at once. $TODO_TEXT"
+            "A message from another session (`[TeamCode session message]`) queued on the session is handed over the same way. With `waitMillis` 0 the route only hands over what is already queued and never waits: the hook asks it at every stop, and `list_messages` of `teamcode_sessions` in a local Codex run. " +
+            "`open` says a wait of the session is still open, so the hook goes on holding the agent. A session that is not a local session, has ended or has no open wait answers `open: false` at once, after handing over what was queued. $TODO_TEXT"
         body<TodoWakeRequest>("How long the server may hold the answer back.")
         responses { ok<TodoWakeView>("The answers that arrived, and whether a wait is still open."); notFound("No such session.") }
     }

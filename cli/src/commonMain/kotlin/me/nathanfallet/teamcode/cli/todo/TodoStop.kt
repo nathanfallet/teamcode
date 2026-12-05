@@ -34,7 +34,7 @@ internal class CloudTodoStop : SuspendingCliktCommand(name = "todo-stop") {
     private val relay by option("--relay", help = "The launcher's loopback relay, http://127.0.0.1:<port>.").required()
     private val session by option("--session", help = "The session whose todo this is.").required()
     private val run by option("--run", help = "The agent run this hook belongs to.")
-    private val wake by option("--wake", help = "Hold the agent while a wait of the session is open, and give it the answer (a local teamcode run).").flag()
+    private val wake by option("--wake", help = "Give the agent what was queued for its session (answers, messages from other sessions) and hold it while a wait is open (a local teamcode run).").flag()
     override suspend fun run() {
         val input = StringBuilder()
         for (line in generateSequence(::readlnOrNull)) {
@@ -47,7 +47,13 @@ internal class CloudTodoStop : SuspendingCliktCommand(name = "todo-stop") {
                 TodoStop.decide(input.toString(), ClientTodoStopApi(client, session), TodoChecks(ProcessRunner, session))
             }
         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-        if (answer != null) { echo(answer); return }
+        if (answer != null) {
+            // The todo sends the agent back to work: what other sessions wrote meanwhile goes with it, rather than waiting for a stop that passes.
+            val pending = if (!wake) emptyList() else try {
+                relayClient("TEAMCODE_TODO", run, relay).use { client -> TodoStop.pending(ClientTodoWakeApi(client, session)) }
+            } catch (error: CancellationException) { throw error } catch (_: Exception) { emptyList() }
+            echo(TodoStop.withMessages(answer, pending)); return
+        }
         if (!wake) return
         // The stop passes: a wait that is open keeps the agent here until it is answered (a local run has nothing else to wake it).
         val held = try {
@@ -143,6 +149,22 @@ internal object TodoStop {
             if (!view.open) return null
         }
         return null
+    }
+
+    /**
+     * What is queued for the session right now (messages from other sessions, a late answer), handed over once, without waiting: the
+     * server answers at once. Empty when there is nothing, or when the server cannot be asked; nothing is lost then, it stays queued.
+     */
+    suspend fun pending(api: TodoWakeApi): List<String> = try {
+        withTimeoutOrNull(CALL_MILLIS) { api.wake(TodoWakeRequest(null, 0)) }?.messages.orEmpty()
+    } catch (error: CancellationException) { throw error } catch (_: Exception) { emptyList() }
+
+    /** The todo's block [answer] (`{"decision":"block","reason":...}`) with [messages] after its reason; [answer] itself when there are none. */
+    fun withMessages(answer: String, messages: List<String>): String {
+        if (messages.isEmpty()) return answer
+        val body = try { Json.parseToJsonElement(answer) as? JsonObject } catch (_: Exception) { null } ?: return answer
+        val reason = (body["reason"] as? JsonPrimitive)?.contentOrNull ?: return answer
+        return JsonObject(body + ("reason" to JsonPrimitive((listOf(reason) + messages).joinToString("\n\n")))).toString()
     }
 
     /** The whole decision, inside the hook's own timeout of 150 s ([me.nathanfallet.teamcode.cli.cloud.agent.cloudHookSettings]). */
