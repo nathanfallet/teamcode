@@ -36,13 +36,14 @@ class LocalSessionPersistenceTest {
             val authenticate = AuthenticateRunnerUseCase(w.a.sessionStore, w.a.cluster, logins = { w.team.authenticate(it) })
             val inference = RunnerInferenceUseCase(w.a.sessionStore, SqlCloudInferenceCredentialStore(w.a.database))
             val waitStore = SqlWaitStore(w.a.database)
+            var slept = 0
             val todoStore = SqlTodoStore(w.a.database)
             val waker = object : WaitSessions {
                 override suspend fun authorize(actor: Principal, sessionId: String) = w.a.conversation.authorizeWaitAnswer(actor, sessionId)
                 override suspend fun deliver(actor: Principal, sessionId: String, text: String, clientKey: String) = w.a.conversation.queueWaitAnswer(actor, sessionId, text, clientKey)
             }
             val waits = WaitService(waitStore, waker)
-            val todos = TodoService(todoStore, WaitBackedDropWaits(waitStore), LocalWakeService(w.a.sessionStore, w.a.conversations, { team, session -> todoStore.hasOpenWait(team, session) }, sleep = { delay(10) }))
+            val todos = TodoService(todoStore, WaitBackedDropWaits(waitStore), LocalWakeService(w.a.sessionStore, w.a.conversations, { team, session -> todoStore.hasOpenWait(team, session) }, sleep = { slept++; delay(10) }))
             val owner = laptop.principal
             fun draft(run: String, agent: String = "claude") = LocalSessionDraft(run, "claude in teamcode", agent)
             suspend fun newRun(principal: Principal = owner, service: AgentRunService = runsA): String =
@@ -129,6 +130,17 @@ class LocalSessionPersistenceTest {
             assertEquals(CloudInputStatus.QUEUED, w.a.conversations.inputs(session, null, 10).inputs.first().status, "No hook reads it: it stays queued")
             assertEquals(WaitStatus.RESOLVED, waits.get(owner, closed.id).status)
             assertEquals(1, todos.wake(owner, session, 0).messages.size, "The next look (a resumed run) reads it")
+
+            // --- A message from another session, with no wait open: the next stop reads it at once, and a look at an empty queue never sleeps.
+            val messages = AgentMessageService(waitStore, waker, waits)
+            val adminSession = (w.a.sessions.createLocal(w.admin, draft(newRun(w.admin))) as CloudCreateOutcome.Created).session.id
+            messages.send(w.admin, session, AgentMessageRequest("The API moved to port 8081.", fromSessionId = adminSession))
+            val before = slept
+            val mail = todos.wake(owner, session, 0)
+            assertEquals(false, mail.open)
+            assertTrue(mail.messages.single().startsWith("[TeamCode session message]") && "8081" in mail.messages.single(), mail.messages.single())
+            assertEquals(false to emptyList(), todos.wake(owner, session, 0).let { it.open to it.messages }, "Handed over once")
+            assertEquals(before, slept, "Asked for what is queued only, the server never waits")
 
             // --- The computer sleeps or loses its network: after 90 s the session pauses as "host offline", its credential dies.
             w.pass(); w.pass()

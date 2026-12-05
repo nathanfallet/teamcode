@@ -10,7 +10,7 @@ An agent that runs in a TeamCode session (cloud, remote or local) gets a built-i
 | Capability `sessions.mcp.v1`: the server serves the [team directory](cloud-sessions.md#team-directory), [messages between sessions](cloud-sessions.md#messages-between-sessions) and the devices' details ([devices](devices.md)) | Implemented |
 | The relay of the session's loopback proxy (`SESSIONS_RELAY_ROUTES`), with the credential confined to the session only | Implemented |
 | Connected to Claude Code and Codex in cloud sessions, remote sessions and local `teamcode run` sessions, after a probe of the credential | Implemented |
-| A local `teamcode run` session receiving messages (the Stop hook hands them over at each stop; a `list_messages` tool for Codex) | Planned |
+| A local `teamcode run` session receiving messages: the Stop hook hands them over at each stop (Claude Code), `list_messages` for Codex | Implemented, see [a local run as a recipient](#a-local-run-as-a-recipient) |
 
 ## The tools
 
@@ -38,7 +38,15 @@ The agent starts `teamcode mcp sessions` itself, as a stdio server (`--mcp-confi
 - **The probe.** A launcher connects the tools only when the server advertises `sessions.mcp.v1` and a read of the team directory (`limit=1`) with the session's credential succeeds. A credential issued before the `sessions:session` scope gets `403 credential_scope`: the tools are not connected, and the runner logs why. A remote host on a server without the session credential gets no tools.
 - **Where.** Cloud sessions (`RunnerAgentTools.sessions`), remote sessions (`HostAgentTools.sessions`) and a `teamcode run` whose local session opened (`teamcode run` without a local session, through the user service, gets none).
 
+## A local run as a recipient
+
+A message to a local session is queued like any session's input (as is the answer to one of its waits), but a terminal has no runner to read that queue, and the server does not wake a local session: its launch is the session. The run reads the queue itself, through `POST /api/v1/todos/session/wake` on the launch's todo relay. With `waitMillis` 0 that route hands over what is already queued, once, and answers at once (it never waits or sleeps).
+
+- **Claude Code**: the local run's `Stop` hook (`teamcode cloud todo-stop --wake`) reads the queue at every stop. When the todo lets the stop pass, the hook's [hold](waits.md#a-local-run) already returns what is queued as `{"decision":"block","reason":…}`, so the agent goes on with the messages as its next input. When the todo sends the agent back to work, the hook adds what is queued after the todo's reason. A message that arrives while the agent waits for the person at the prompt is read at the end of its next turn: nothing interrupts the terminal.
+- **Codex** runs no `Stop` hook. Its `teamcode_sessions` server gets `--inbox` and a `list_messages` tool (the same read: each message once, answers to waits included), and the instructions tell the agent to call it when it finishes a step and before it ends its turn.
+- **A run that ended or sleeps.** Its session is paused, then deleted with the launch; a message sent meanwhile stays queued and is read by the next stop if the run comes back, never by another launch. The sender is not told: `202` means queued, as for any session.
+- **Cost.** One more call of the existing route per stop that the todo blocks, with the queue read and the open-wait check it already makes (no new query).
+
 ## What is planned
 
-- **A local `teamcode run` as a recipient.** A message to a local session is queued like any session's input, but nothing in a `teamcode run` reads it yet. The Stop hook will hand pending messages to the agent at each stop, and Codex, which runs no Stop hook, will get a `list_messages` tool.
 - A live-feed event for messages between sessions, and a companion view of them.

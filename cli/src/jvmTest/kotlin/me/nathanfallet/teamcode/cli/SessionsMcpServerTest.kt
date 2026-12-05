@@ -24,12 +24,13 @@ class SessionsMcpServerTest {
     private fun entry(id: String, name: String, owner: String = "m2") = CloudSessionDirectoryEntryView(id, name, owner, owner.removePrefix("m").let { "user$it" }, 1_800_000_000_000)
 
     /** The routes as the server answers them, recording each request with its query and body. */
-    private inner class Server(starts: Boolean = true) {
+    private inner class Server(starts: Boolean = true, inbox: Boolean = false) {
         val requests = mutableListOf<Triple<String, String, String>>()
         /** The directory, newest first, served in pages of the asked size. */
         var directory = listOf(entry(session, "Fix the login", "m1"), entry(other, "Ship the API"))
         var startAnswer: Pair<HttpStatusCode, String> = HttpStatusCode.Accepted to """{"waitId":"w-1","status":"awaiting_approval"}"""
         var refusal: Pair<HttpStatusCode, String>? = null
+        var mail = emptyList<String>()
         val client = TeamCodeClient("https://team.example", { "token" }) { config -> HttpClient(MockEngine { request ->
             val body = request.body.toByteArray().decodeToString()
             val route = "${request.method.value} ${request.url.encodedPath}"
@@ -59,11 +60,12 @@ class SessionsMcpServerTest {
                     DeviceView("d2", "m1", "Home desktop", 0, 0, 0, false, platform = "linux", folders = emptyList(), sessions = HostedSessionsView(0, 0)),
                 )), HttpStatusCode.OK, json)
                 "POST /api/v1/cloud/sessions" -> respond(startAnswer.second, startAnswer.first, json)
+                "POST /api/v1/todos/session/wake" -> respond(Serialization.json.encodeToString(TodoWakeView.serializer(), TodoWakeView(false, mail.also { mail = emptyList() })), HttpStatusCode.OK, json)
                 else -> respond("{}", HttpStatusCode.NotFound, json)
             }
         }) { config(this) } }
         var keys = 0
-        val mcp = SessionsMcpServer(client, session, starts, newKey = { "key-${++keys}" })
+        val mcp = SessionsMcpServer(client, session, starts, inbox, newKey = { "key-${++keys}" })
     }
     private val ListSerializer = kotlinx.serialization.builtins.ListSerializer(DeviceView.serializer())
 
@@ -210,6 +212,23 @@ class SessionsMcpServerTest {
         server.refusal = HttpStatusCode.Forbidden to """{"error":{"type":"permission_mode_above_parent","message":"No."}}"""
         val (refused, why) = server.tool("start_session", args("""{"name":"x","message":"y","permissionMode":"bypass"}"""))
         assertTrue(refused); assertTrue("use ask" in why, why)
+    }
+
+    @Test fun aLocalCodexRunReadsItsMessagesWithListMessages() = runBlocking {
+        val server = Server(inbox = true)
+        val tools = Json.parseToJsonElement(server.mcp.handle(request("tools/list"))!!).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("list_messages" in tools)
+        assertFalse("list_messages" in Json.parseToJsonElement(Server().mcp.handle(request("tools/list"))!!).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+        val init = Json.parseToJsonElement(server.mcp.handle(request("initialize"))!!).jsonObject["result"]!!.jsonObject
+        assertTrue(SessionsDocs.INBOX in init["instructions"]!!.jsonPrimitive.content)
+
+        assertEquals(false to "No new message.", server.tool("list_messages"))
+        server.mail = listOf("[TeamCode session message]\nfrom: ada\n\nfirst", "[TeamCode wait answered]\nwait: w1")
+        val (error, text) = server.tool("list_messages")
+        assertFalse(error)
+        assertTrue("first" in text && "[TeamCode wait answered]" in text && "---" in text, text)
+        assertEquals(0L, Json.parseToJsonElement(server.requests.last().third).jsonObject["waitMillis"]!!.jsonPrimitive.long, "never waits")
+        assertEquals(false to "No new message.", server.tool("list_messages"), "each message is shown once")
     }
 
     @Test fun theRelayRoutesAreTheToolsOnly() {

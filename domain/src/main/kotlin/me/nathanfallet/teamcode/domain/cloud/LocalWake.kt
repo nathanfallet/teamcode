@@ -10,14 +10,17 @@ data class LocalWakeResult(val open: Boolean, val messages: List<String>)
 
 /** The wake of a local session by a wait, for the Stop hook of its `teamcode run` (docs/waits.md, "A local run"). */
 fun interface LocalWake {
-    /** Waits up to [waitMillis] for something to say; [LocalWakeResult] with `open = false` and no message when the session has no open wait. */
+    /**
+     * Waits up to [waitMillis] for something to say; [LocalWakeResult] with `open = false` and no message when the session has no open wait.
+     * With [waitMillis] 0 it only hands over what is already queued (a message from another session, an answer), and never sleeps.
+     */
     suspend fun poll(teamId: String, sessionId: String, waitMillis: Long): LocalWakeResult
 }
 
 /**
- * A wait's answer reaches a session as a message queued on it ([CloudConversationService.queueWaitAnswer]). A pod or a remote host
- * reads its queue on the runner channel; a local session has no runner: its `teamcode run` hangs on its Stop hook while a wait is
- * open, and this reads the queue for it. A message is handed over once (delivered and acknowledged here, the way a runner does
+ * A wait's answer, like a message from another session, reaches a session as a message queued on it ([CloudConversationService.queueWaitAnswer]).
+ * A pod or a remote host reads its queue on the runner channel; a local session has no runner: its `teamcode run` reads the queue at each
+ * stop of the agent and hangs on its Stop hook while a wait is open, and this reads the queue for it. A message is handed over once (delivered and acknowledged here, the way a runner does
  * for the agent). What is not read stays queued with the wait's own answer, so a terminal closed meanwhile loses nothing.
  */
 class LocalWakeService(
@@ -40,7 +43,8 @@ class LocalWakeService(
             }
             if (!hasOpenWait(teamId, sessionId)) {
                 // A wait is resolved just before its answer is queued: look once more before saying nothing is expected.
-                if (settled) return LocalWakeResult(false, emptyList())
+                // Asked for what is queued only (a stop that goes on, `list_messages`): nothing is awaited, so nothing to look for again.
+                if (settled || waitMillis <= 0) return LocalWakeResult(false, emptyList())
                 settled = true
                 sleep(POLL_MILLIS)
                 continue
