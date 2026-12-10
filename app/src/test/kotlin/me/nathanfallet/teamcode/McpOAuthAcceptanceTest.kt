@@ -38,6 +38,7 @@ class McpOAuthAcceptanceTest {
     private val issuer = "https://auth.example.test"
     private val crmEndpoint = "https://crm.example.test/mcp"
     private val metricsEndpoint = "https://metrics.example.test/mcp"
+    private val wikiEndpoint = "https://wiki.example.test/mcp"
     private val serviceClientId = "synthetic-service-client"
     private val serviceSecret = "synthetic-service-client-secret"
 
@@ -197,20 +198,25 @@ class McpOAuthAcceptanceTest {
                     oauth = McpOAuthSettings(McpOAuthGrant.AUTHORIZATION_CODE)))
                 val metrics = variants.create(admin, NewVariant(VariantKind.MCP, "metrics", "service", VariantBinding.SHARED, metricsEndpoint,
                     sharedSecret = SecretValue(serviceSecret), oauth = McpOAuthSettings(McpOAuthGrant.CLIENT_CREDENTIALS, serviceClientId, "all:read")))
+                // The wiki is one team account, signed in to once by an administrator.
+                val wiki = variants.create(admin, NewVariant(VariantKind.MCP, "wiki", "team", VariantBinding.SHARED, wikiEndpoint,
+                    oauth = McpOAuthSettings(McpOAuthGrant.AUTHORIZATION_CODE)))
                 assertFalse(metrics.hasSharedSecret, "A client secret is never a bearer credential")
                 assertTrue(metrics.hasClientSecret)
                 assertFailsWith<TeamFailure> { variants.assign(admin, alice.principal.member.id, crm.id, SecretValue("a member value")) }
                 for (session in listOf(alice, bob, carol)) variants.assign(admin, session.principal.member.id, crm.id)
                 variants.assign(admin, alice.principal.member.id, metrics.id)
+                for (session in listOf(alice, carol)) variants.assign(admin, session.principal.member.id, wiki.id)
 
                 val authorization = FakeAuthorizationServer()
-                val crmTokens = CopyOnWriteArrayList<String>(); val metricsTokens = CopyOnWriteArrayList<String>()
+                val crmTokens = CopyOnWriteArrayList<String>(); val metricsTokens = CopyOnWriteArrayList<String>(); val wikiTokens = CopyOnWriteArrayList<String>()
                 val logs = CopyOnWriteArrayList<String>()
                 testApplication {
                     externalServices {
                         hosts(issuer) { routing { authorizationServer(authorization) } }
                         hosts("https://crm.example.test") { routing { protectedMcp(authorization, crmEndpoint, crmTokens) } }
                         hosts("https://metrics.example.test") { routing { protectedMcp(authorization, metricsEndpoint, metricsTokens) } }
+                        hosts("https://wiki.example.test") { routing { protectedMcp(authorization, wikiEndpoint, wikiTokens) } }
                     }
                     val outbound = createClient { followRedirects = false }
                     val resolve = ResolveEffectiveVariantsUseCase(SqlVariantService(database, cipher))
@@ -377,6 +383,22 @@ class McpOAuthAcceptanceTest {
                     assertTrue(assignments.contains("\"connection\":\"needs_authorization\""), assignments)
                     assertTrue(page(adminSession, "/dashboard/variants").bodyAsText().contains("OAuth service account"))
                     assertTrue(client.get("/api/v1/capabilities") { bearerAuth(adminSession.token) }.bodyAsText().contains("mcp.oauth.v1"))
+
+                    // A shared server: members cannot connect it, an administrator connects it once, and every assigned member uses it.
+                    val sharedMissing = call(carol, "wiki")
+                    assertTrue(sharedMissing.isError() && sharedMissing.text().contains("an administrator must connect it at http://localhost/dashboard/mcp/connections"), sharedMissing.toString())
+                    assertEquals(HttpStatusCode.Forbidden, form(carol, "/dashboard/mcp/connections/connect", "server=wiki").status)
+                    assertTrue(page(adminSession, "/dashboard/mcp/connections").bodyAsText().contains(wiki.id))
+                    val (wikiUrl, wikiCookie) = connect(adminSession, "variantId=${wiki.id}")
+                    assertEquals(wikiEndpoint, parseQueryString(Url(wikiUrl).encodedQuery)["resource"])
+                    assertEquals(HttpStatusCode.Forbidden, callback("state=${state(wikiUrl)}&code=${authorization.approve(wikiUrl)}&iss=$issuer", aliceCookie).status,
+                        "A member's browser cannot finish the administrator's connection")
+                    val (wikiAgain, wikiAgainCookie) = connect(adminSession, "variantId=${wiki.id}")
+                    assertEquals(HttpStatusCode.OK, callback("state=${state(wikiAgain)}&code=${authorization.approve(wikiAgain)}&iss=$issuer", wikiAgainCookie).status)
+                    assertEquals("whoami as [REDACTED]", call(carol, "wiki").text())
+                    assertEquals("whoami as [REDACTED]", call(alice, "wiki").text())
+                    assertEquals(1, wikiTokens.toSet().size, "One connection for the whole team")
+                    assertEquals("connected", servers(carol)["wiki"]!!["authorization"]!!.jsonPrimitive.content)
 
                     // No token, refresh token, code, verifier or client secret in any answer, log line, journal row or stored column.
                     val secrets = authorization.issued.toList() + serviceSecret + authorization.tokenRequests.mapNotNull { it["code_verifier"] }
