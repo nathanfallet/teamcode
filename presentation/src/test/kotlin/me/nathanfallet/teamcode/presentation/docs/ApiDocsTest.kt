@@ -57,6 +57,7 @@ class ApiDocsTest {
             audit = stub(), pacingSettings = stub(), forecasts = stub(), groups = stub(), runs = stub(), budgetOverrides = stub(),
             reconciliation = stub(), variants = stub(), environment = me.nathanfallet.teamcode.domain.variants.ResolveOwnEnvironmentUseCase(stub()), skills = SkillCatalog(stub()), hooks = HookCatalog(stub()),
             mcp = McpGateway(ResolveEffectiveVariantsUseCase(stub()), stub(), stub()), mcpAccess = stub(),
+            mcpOAuth = me.nathanfallet.teamcode.domain.mcp.McpOAuthService(stub(), stub(), ResolveEffectiveVariantsUseCase(stub()), "https://teamcode.example.org"),
             cloudRuntime = CloudRuntimeService(stub(), "https://teamcode.example.org"), cloudSessions = sessions, cloudAdmin = CloudAdministrationService(stub(), cluster),
             cloudRunner = CloudRunnerChannel(RunnerChannelUseCase(sessionStore), AuthenticateRunnerUseCase(sessionStore, cluster),
                 RunnerInferenceUseCase(sessionStore, stub()), RunnerGitHubUseCase(sessionStore, stub())),

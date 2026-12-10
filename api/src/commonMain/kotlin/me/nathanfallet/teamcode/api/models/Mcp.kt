@@ -31,9 +31,13 @@ data class McpCallPageView(val calls: List<McpCallView>, val nextBeforeId: Long?
  * process (`idle`, `starting`, `ready`, `failed` or `backoff`, refreshed about once a minute) and [failure] the code of
  * its last failure not yet followed by a successful start (for example `start_failed`, `crashed`, `memory`). Both are
  * open lists: a client shows a code it does not know as is.
+ *
+ * For an upstream server that uses OAuth (`mcp.oauth.v1`), [authorization] is its connection state (`connected`,
+ * `needs_authorization`, `expired` or `failed`, an open list) and [authorizeUrl] the dashboard page where it is connected.
  */
 @Serializable
 data class McpServerView(
     val name: String, val path: String,
     val transport: String? = null, val state: String? = null, val failure: String? = null,
+    val authorization: String? = null, val authorizeUrl: String? = null,
 )

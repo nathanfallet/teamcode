@@ -18,12 +18,26 @@ sealed interface McpServerTransport {
 /**
  * One MCP server the member may discover and call through the gateway. [credential] is null for a server without one;
  * for a hosted command it is the [StdioEnvironment] object of its secret variables, and [config] its visible variables.
+ * An OAuth server ([oauth]) has no credential here: the gateway asks for its current token at each operation.
  */
 data class EffectiveMcpServer(
     val name: String, val variantId: String, val variantName: String, val version: Int, val assignedAt: Long,
     val transport: McpServerTransport, val config: Map<String, String>, val credential: SecretValue?,
+    val oauth: McpOAuthBinding? = null,
 ) {
     val hosted get() = transport is McpServerTransport.Stdio
+}
+
+/**
+ * Whose OAuth tokens an operation uses (docs/mcp-oauth.md): the member's own for a PER_MEMBER variant ([subjectId] is
+ * the member, [assignedAt] the assignment the tokens must have been made for), the variant's single connection for a
+ * SHARED one ([subjectId] empty). [ownerId] is the owner of a personal variant, who connects it.
+ */
+data class McpOAuthBinding(
+    val teamId: String, val variantId: String, val server: String, val endpoint: String, val settings: McpOAuthSettings,
+    val subjectId: String, val assignedAt: Long, val ownerId: String? = null,
+) {
+    val shared get() = subjectId.isEmpty()
 }
 
 /**
@@ -106,11 +120,17 @@ class ResolveEffectiveVariantsUseCase(
                 candidate.target.kind == VariantKind.ENV ->
                     if (value == null) unavailable += candidate.target
                     else environment += EffectiveEnvironmentVariable(candidate.target.name, variant.id, variant.name, variant.version, candidate.assignedAt, value)
-                variant.binding == VariantBinding.PER_MEMBER && value == null -> unavailable += candidate.target
+                // A per-member OAuth variant has no member value: the member connects their own account.
+                variant.binding == VariantBinding.PER_MEMBER && value == null && variant.oauth == null -> unavailable += candidate.target
                 variant.transport == McpTransport.HTTP ->
                     if (variant.endpoint == null) unavailable += candidate.target
                     else servers += EffectiveMcpServer(candidate.target.name, variant.id, variant.name, variant.version, candidate.assignedAt,
-                        McpServerTransport.Http(variant.endpoint), variant.config, value)
+                        McpServerTransport.Http(variant.endpoint), variant.config, value.takeIf { variant.oauth == null },
+                        variant.oauth?.let { oauth ->
+                            val member = variant.binding == VariantBinding.PER_MEMBER
+                            McpOAuthBinding(teamId, variant.id, candidate.target.name, variant.endpoint, oauth,
+                                if (member) memberId else "", if (member) candidate.assignedAt else 0, variant.ownerId)
+                        })
                 // Without an MCP host, or with a command or secret this version cannot read, a hosted command is withheld,
                 // so no client lists a server the gateway cannot call.
                 else -> {

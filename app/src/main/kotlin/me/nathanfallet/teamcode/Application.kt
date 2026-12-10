@@ -68,6 +68,8 @@ fun main() {
     val cancellationStore = database?.let { SqlRequestCancellationStore(it) }
     val cancellation = cancellationStore?.let { RequestCancellationService(it) }
     val mcpAccess = database?.let { me.nathanfallet.teamcode.infrastructure.database.SqlMcpAccessStore(it) }
+    // OAuth between the gateway and upstream MCP servers (docs/mcp-oauth.md): clients, pending sign-ins and tokens.
+    val mcpOAuthStore = database?.let { me.nathanfallet.teamcode.infrastructure.database.SqlMcpOAuthStore(it, cipher!!) }
     val gateway = if (database != null) CancellableGateway(PoolGateway(admission!!, credentialSource!!, transports, modelPolicies!!, routes, queued = me.nathanfallet.teamcode.domain.capacity.AwaitAdmissionUseCase(admission)), cancellation!!) else FixtureGatewayService()
     // The dashboard's trusted-browser cookie is signed with a key derived from the encryption key (audit M3).
     val team = database?.let { SqlTeamService(it, browsers = me.nathanfallet.teamcode.infrastructure.secrets.TrustedBrowsers(encryptionKey!!)) }
@@ -79,7 +81,7 @@ fun main() {
         workers.launch {
             while (isActive) {
                 try {
-                    work.runDue("maintenance") { admission.maintain(); cancellationStore!!.maintain(); directives!!.update(); mcpAccess!!.maintain(); team!!.purgeLoginThrottle() }
+                    work.runDue("maintenance") { admission.maintain(); cancellationStore!!.maintain(); directives!!.update(); mcpAccess!!.maintain(); mcpOAuthStore!!.maintain(); team!!.purgeLoginThrottle() }
                     monitor.sample()
                 }
                 catch (_: TimeoutCancellationException) { System.err.println("TeamCode maintenance deadline exceeded.") }
@@ -224,11 +226,21 @@ fun main() {
     // The states the sweep records for hosted processes, read by GET /api/v1/mcp/servers and the dashboard.
     val hostedStates = if (mcpHost != null) database?.let { me.nathanfallet.teamcode.infrastructure.database.SqlHostedProcessStateStore(it) } else null
     val hostedMcp = if (variants != null && mcpHost != null && hostedStates != null) me.nathanfallet.teamcode.domain.mcp.HostedMcpAdministration(variants, hostedStates, mcpHost, variants) else null
+    // Its own client: shorter bounds than an MCP operation, and the same refusal of redirects and private addresses.
+    val mcpOAuthHttp = HttpClient(CIO) {
+        followRedirects = false
+        engine { dnsResolver = PinnedDns.resolver(me.nathanfallet.teamcode.domain.cloud.CloudAdministrationService::publicAddress) }
+        install(HttpTimeout) { connectTimeoutMillis = 10_000; requestTimeoutMillis = 15_000 }
+    }
+    val mcpOAuth = if (variants != null && mcpOAuthStore != null) me.nathanfallet.teamcode.domain.mcp.McpOAuthService(mcpOAuthStore,
+        me.nathanfallet.teamcode.infrastructure.mcp.HttpMcpOAuth(mcpOAuthHttp),
+        me.nathanfallet.teamcode.domain.variants.ResolveEffectiveVariantsUseCase(variants, hostedCommands = mcpHost != null), origin,
+        log = { System.err.println(it) }) else null
     val mcp = mcpAccess?.let {
         me.nathanfallet.teamcode.domain.mcp.McpGateway(me.nathanfallet.teamcode.domain.variants.ResolveEffectiveVariantsUseCase(variants!!, hostedCommands = mcpHost != null), it,
             me.nathanfallet.teamcode.infrastructure.mcp.TransportMcpUpstream(
-                me.nathanfallet.teamcode.infrastructure.mcp.HttpMcpUpstream(mcpHttp, clientVersion = me.nathanfallet.teamcode.api.BuildInfo.VERSION), mcpHost),
-            mcpLimits, hostedStates = hostedStates)
+                me.nathanfallet.teamcode.infrastructure.mcp.HttpMcpUpstream(mcpHttp, clientVersion = me.nathanfallet.teamcode.api.BuildInfo.VERSION, tokens = mcpOAuth), mcpHost),
+            mcpLimits, hostedStates = hostedStates, oauth = mcpOAuth)
     }
     if (variants != null && mcpHost != null) {
         // The retain sweep: one replica a minute tells the host which processes are still assigned (docs/mcp.md).
@@ -301,10 +313,10 @@ fun main() {
         embeddedServer(Netty, configure = {
             connectors.add(EngineConnectorBuilder().also { it.host = host; it.port = port })
             shutdownGracePeriod = shutdownGrace; shutdownTimeout = 620_000
-        }) { configureGateway(koin.koin.get(), token, team, origin, accounts, admission, directives, modelPolicies, readiness = { database?.ready() ?: true }, routes = routes, cancellation = cancellation, devices = devices, serviceKeys = serviceKeys, audit = audit, pacingSettings = pacingSettings, forecasts = forecasts, groups = if (groups != null) koin.koin.get() else null, runs = if (runs != null) koin.koin.get() else null, budgetOverrides = if (budgetOverrides != null) koin.koin.get() else null, reconciliation = if (reconciliation != null) koin.koin.get() else null, variants = variants, environment = environment, skills = skills, hooks = hooks, mcp = mcp, mcpAccess = mcpAccess, hostedMcp = hostedMcp,
+        }) { configureGateway(koin.koin.get(), token, team, origin, accounts, admission, directives, modelPolicies, readiness = { database?.ready() ?: true }, routes = routes, cancellation = cancellation, devices = devices, serviceKeys = serviceKeys, audit = audit, pacingSettings = pacingSettings, forecasts = forecasts, groups = if (groups != null) koin.koin.get() else null, runs = if (runs != null) koin.koin.get() else null, budgetOverrides = if (budgetOverrides != null) koin.koin.get() else null, reconciliation = if (reconciliation != null) koin.koin.get() else null, variants = variants, environment = environment, skills = skills, hooks = hooks, mcp = mcp, mcpAccess = mcpAccess, hostedMcp = hostedMcp, mcpOAuth = mcpOAuth,
             cloudRuntime = cloud?.runtime, cloudSessions = cloud?.sessions, cloudAdmin = cloud?.admin, cloudRunner = cloud?.runner, github = cloud?.github, cloudConversation = cloud?.conversation, cloudTransfers = cloud?.transfers, webhooks = webhooks, automations = cloud?.automations, waits = cloud?.waits, agentMessages = cloud?.agentMessages, sessionStarts = cloud?.sessionStarts, notifications = notifications, push = push, pushAdmin = pushAdmin, workflows = cloud?.workflows, workflowRuns = cloud?.workflowRuns, todos = cloud?.todos, memory = cloud?.memory ?: memory, memoryCuration = cloud?.memoryCuration,
             apiPrices = apiPrices, poolSizing = poolSizing, artifactAdmin = artifactAdmin, artifacts = artifacts, artifactViewing = artifactViewing, deviceDaemons = cloud?.daemons, trustedProxies = trustedProxies) }.start(wait = true)
-    } finally { runBlocking { workers.coroutineContext[Job]?.cancelAndJoin() }; koin.close(); cloud?.close(); providerHttp.close(); mcpHttp.close(); mcpHost?.close(); mcpHostHttp?.close(); webhookSender?.close(); pushSenders?.close(); artifactHttp.close(); database?.close() }
+    } finally { runBlocking { workers.coroutineContext[Job]?.cancelAndJoin() }; koin.close(); cloud?.close(); providerHttp.close(); mcpHttp.close(); mcpOAuthHttp.close(); mcpHost?.close(); mcpHostHttp?.close(); webhookSender?.close(); pushSenders?.close(); artifactHttp.close(); database?.close() }
 }
 
 /**

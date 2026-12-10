@@ -24,6 +24,13 @@ object Variants : Table("variants") {
     val args = text("args").nullable()
     /** The owning member of a personal variant; empty for a team variant, so a name is unique per owner. */
     val ownerId = varchar("owner_id", 36).default("")
+    /** An HTTPS MCP variant's OAuth settings as JSON (docs/mcp-oauth.md); null without OAuth. Never a secret. */
+    val oauth = text("oauth").nullable()
+    /**
+     * The administrator's OAuth client secret (AES-GCM envelope, context `variant-oauth:<team>:<variant>`). Kept out of
+     * [sharedSecret] so a replica that predates OAuth never sends it to the MCP server as a bearer token.
+     */
+    val oauthSecret = text("oauth_secret").nullable()
     override val primaryKey = PrimaryKey(id)
     init {
         uniqueIndex("variant_team_slot_name", teamId, kind, target, name, ownerId)

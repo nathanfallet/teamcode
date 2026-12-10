@@ -16,6 +16,26 @@ data class VariantView(
     val transport: String? = null, val launcher: String? = null, @SerialName("package") val pkg: String? = null, val args: List<String> = emptyList(),
     /** The member who owns a personal variant, which is assigned to them alone; null for a team variant. */
     val ownerId: String? = null,
+    /** An HTTPS MCP server reached with OAuth (`mcp.oauth.v1`); its client secret is write-only, like any secret. */
+    val oauth: McpOAuthView? = null,
+    val hasClientSecret: Boolean = false,
+    /**
+     * For a SHARED OAuth variant, its connection state: `connected`, `needs_authorization`, `expired` or `failed` (an
+     * open list). PER_MEMBER connections are on each assignment.
+     */
+    val connection: String? = null,
+)
+
+/**
+ * How an HTTPS MCP variant obtains OAuth tokens (docs/mcp-oauth.md). `grant` is `authorization_code` (people sign in
+ * from the dashboard) or `client_credentials` (a service account, SHARED only, with `clientId` and the variant's
+ * `secret` as client secret). `clientId` is optional for `authorization_code`; `scope` overrides the scopes the server
+ * advertises; `tokenEndpoint` (client credentials only) skips discovery; `clientAuth` is `client_secret_basic`,
+ * `client_secret_post` or `none`. Fixed at creation.
+ */
+@Serializable
+data class McpOAuthView(
+    val grant: String, val clientId: String? = null, val scope: String? = null, val tokenEndpoint: String? = null, val clientAuth: String? = null,
 )
 
 /**
@@ -30,6 +50,8 @@ class CreateVariantRequest(
     val endpoint: String? = null, val config: Map<String, String> = emptyMap(), val secret: String? = null,
     val transport: String = "http", val launcher: String? = null, @SerialName("package") val pkg: String? = null,
     val args: List<String> = emptyList(), val secretVariables: Map<String, String>? = null,
+    /** OAuth for an HTTPS MCP server; `secret` is then the client secret, never sent to the MCP server. */
+    val oauth: McpOAuthView? = null,
 ) {
     override fun toString() = "CreateVariantRequest(kind=$kind, target=$target, name=$name, binding=$binding, transport=$transport, secret=[REDACTED])"
 }
@@ -63,6 +85,8 @@ data class VariantTargetView(val kind: String, val target: String)
 data class VariantAssignmentView(
     val kind: String, val target: String, val variantId: String, val variantName: String,
     val version: Int, val source: String, val hasMemberSecret: Boolean, val assignedAt: Long,
+    /** For a PER_MEMBER OAuth variant, the member's connection state (see [VariantView.connection]). */
+    val connection: String? = null,
 )
 
 @Serializable

@@ -47,7 +47,8 @@ fun interface McpAddressPolicy {
 /**
  * Stateless Streamable HTTP client for upstream MCP servers. Each operation opens its own MCP session (initialize,
  * initialized, the request, then a best-effort session DELETE), so no replica keeps upstream state between calls.
- * The upstream credential is attached here and scrubbed from everything returned.
+ * The upstream credential is attached here and scrubbed from everything returned. An OAuth server's access token comes
+ * from [tokens] at each operation; on a 401 the operation is retried once with a refreshed token (docs/mcp-oauth.md).
  */
 class HttpMcpUpstream(
     private val http: HttpClient,
@@ -55,6 +56,8 @@ class HttpMcpUpstream(
     private val clientVersion: String = "dev",
     /** Only for in-process test upstreams. Variant validation already requires HTTPS endpoints. */
     private val allowHttp: Boolean = false,
+    /** The token source of OAuth servers; without it, an OAuth server is refused. */
+    private val tokens: McpUpstreamTokens? = null,
 ) : McpUpstream {
     override suspend fun listTools(server: EffectiveMcpServer, limits: McpLimits): List<UpstreamTool> =
         session(server, limits, limits.listTimeoutMillis) {
@@ -89,12 +92,12 @@ class HttpMcpUpstream(
         }
     }
 
-    private class Session(val endpoint: String, val credentialHeader: Pair<String, String>?, secret: String?, val limits: McpLimits) {
+    private class Session(val endpoint: String, val credentialHeader: Pair<String, String>?, secrets: List<String>, val limits: McpLimits, val oauth: Boolean = false) {
         var sessionId: String? = null
         var protocolVersion: String? = null
         var nextId = 1L
         var bytesRead = 0L
-        private val scrubber = McpScrubber(listOfNotNull(secret))
+        private val scrubber = McpScrubber(secrets)
         fun scrub(text: String) = scrubber.scrub(text)
         fun scrub(element: JsonObject) = scrubber.scrub(element)
     }
@@ -104,28 +107,55 @@ class HttpMcpUpstream(
             ?: throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "This MCP server is a hosted command, not an HTTPS endpoint.")
         val uri = URI(endpoint)
         if (uri.scheme != "https" && !(allowHttp && uri.scheme == "http")) throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "The MCP endpoint must use HTTPS.")
-        val secret = server.credential?.reveal()
-        val header = secret?.let { credentialHeader(server.config, it) }
-        val session = Session(endpoint, header, secret, limits)
+        val binding = server.oauth
+        val source = tokens
+        if (binding != null && source == null) throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "This MCP server uses OAuth, which this gateway is not set up for.")
         val outcome = withTimeoutOrNull(timeoutMillis) {
             addresses.check(uri.host)
-            try {
-                val initialized = session.request("initialize", buildJsonObject {
-                    put("protocolVersion", PROTOCOL_VERSIONS.first())
-                    putJsonObject("capabilities") {}
-                    putJsonObject("clientInfo") { put("name", "teamcode-mcp-gateway"); put("version", clientVersion) }
-                }).result()
-                val version = (initialized["protocolVersion"] as? JsonPrimitive)?.content
-                if (version !in PROTOCOL_VERSIONS) throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "The MCP server does not support a protocol version this gateway speaks.")
-                session.protocolVersion = version
-                session.notify("notifications/initialized")
-                Holder(session.block())
-            } finally {
-                // Also on timeout or disconnect: each operation opened its own upstream session.
-                session.sessionId?.let { withContext(NonCancellable) { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { session.close() } } }
+            if (binding == null || source == null) {
+                val secret = server.credential?.reveal()
+                return@withTimeoutOrNull attempt(Session(endpoint, secret?.let { credentialHeader(server.config, it) }, listOfNotNull(secret), limits), block)
             }
+            // Every token this operation used is scrubbed from what it returns, the refused one included.
+            var token = source.token(binding)
+            val used = mutableListOf(token)
+            var retried = false
+            var result: Holder<T>? = null
+            while (result == null) {
+                try {
+                    result = attempt(Session(endpoint, HttpHeaders.Authorization to "Bearer $token", used.toList(), limits, oauth = true), block)
+                } catch (refused: Challenged) {
+                    // A 401 means the upstream ran nothing: replaying the operation once with a refreshed token is safe.
+                    // The token source throws instead of returning on a second refusal or a 403.
+                    token = source.rejected(binding, token, refused.challenge, retried)
+                    used += token; retried = true
+                }
+            }
+            result
         } ?: throw McpUpstreamFailure(McpOutcome.TIMEOUT, "The MCP server did not answer in time.")
         return outcome.value
+    }
+
+    /** The upstream refused an OAuth token: the token source decides whether to retry. */
+    private class Challenged(val challenge: McpBearerChallenge) :
+        McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "The MCP server rejected the gateway's credential (HTTP ${challenge.status}).")
+
+    private suspend fun <T> attempt(session: Session, block: suspend Session.() -> T): Holder<T> {
+        try {
+            val initialized = session.request("initialize", buildJsonObject {
+                put("protocolVersion", PROTOCOL_VERSIONS.first())
+                putJsonObject("capabilities") {}
+                putJsonObject("clientInfo") { put("name", "teamcode-mcp-gateway"); put("version", clientVersion) }
+            }).result()
+            val version = (initialized["protocolVersion"] as? JsonPrimitive)?.content
+            if (version !in PROTOCOL_VERSIONS) throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "The MCP server does not support a protocol version this gateway speaks.")
+            session.protocolVersion = version
+            session.notify("notifications/initialized")
+            return Holder(session.block())
+        } finally {
+            // Also on timeout or disconnect: each operation opened its own upstream session.
+            session.sessionId?.let { withContext(NonCancellable) { withTimeoutOrNull(CLOSE_TIMEOUT_MILLIS) { session.close() } } }
+        }
     }
     private class Holder<T>(val value: T)
 
@@ -165,6 +195,8 @@ class HttpMcpUpstream(
             setBody(message.toString())
         }.execute { response ->
             when {
+                oauth && (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) ->
+                    throw Challenged(BearerChallenges.parse(response.status.value, response.headers.getAll(HttpHeaders.WWWAuthenticate).orEmpty()))
                 response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden ->
                     throw McpUpstreamFailure(McpOutcome.UPSTREAM_ERROR, "The MCP server rejected the gateway's credential (HTTP ${response.status.value}).")
                 response.status == HttpStatusCode.NotFound && sessionId != null ->
