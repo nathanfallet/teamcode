@@ -27,6 +27,8 @@ private object JsonRpc {
     const val INVALID_REQUEST = -32600
     const val METHOD_NOT_FOUND = -32601
     const val INVALID_PARAMS = -32602
+    /** Server-defined: an OAuth upstream needs someone to connect it (docs/mcp-oauth.md). The message says where. */
+    const val AUTHORIZATION_REQUIRED = -32010
 }
 
 private fun McpToolPolicy.view() = McpToolPolicyView(mode.name, tools.sorted())
@@ -57,7 +59,7 @@ internal fun Route.mcpGatewayRoutes(gateway: McpGateway, publicOrigin: String) {
     val origin = publicOrigin.trimEnd('/')
     get(MCP_SERVERS_PATH) {
         call.respond(gateway.assigned(call.principal).map {
-            McpServerView(it.name, "$MCP_PATH/${it.name}", if (it.hosted) "stdio" else "http", it.state, it.failure)
+            McpServerView(it.name, "$MCP_PATH/${it.name}", if (it.hosted) "stdio" else "http", it.state, it.failure, it.authorization, it.authorizeUrl)
         })
     }
     route("$MCP_PATH/{server}") {
@@ -92,11 +94,13 @@ internal fun Route.mcpGatewayRoutes(gateway: McpGateway, publicOrigin: String) {
                         put("instructions", "TeamCode relays the $server MCP server. Only the tools assigned to you in TeamCode are listed and callable.")
                     }) }
                     "ping" -> { gateway.requireServer(call.principal, server); rpcResult(id, JsonObject(emptyMap())) }
-                    "tools/list" -> {
+                    "tools/list" -> try {
                         val tools = gateway.listTools(call.principal, server).map { tool ->
                             JsonObject(Serialization.json.parseToJsonElement(tool.definition).jsonObject + ("name" to JsonPrimitive(tool.name)))
                         }
                         rpcResult(id, buildJsonObject { put("tools", JsonArray(tools)) })
+                    } catch (failure: McpAuthorizationRequired) {
+                        rpcError(id, JsonRpc.AUTHORIZATION_REQUIRED, failure.message ?: "This MCP server needs authorization.")
                     }
                     "tools/call" -> {
                         val name = (params["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content

@@ -70,7 +70,7 @@ class SqlVariantService(
             Variants.insert {
                 it[Variants.id] = id; it[teamId] = actor.teamId; it[kind] = variant.kind.name; it[Variants.target] = variant.target
                 it[name] = variant.name; it[binding] = variant.binding.name; it[version] = 1; it[endpoint] = variant.endpoint
-                it[config] = Json.encodeToString(variant.config); it[sharedSecret] = variant.sharedSecret?.let { secret -> seal(secret, actor.teamId, id) }
+                it[config] = Json.encodeToString(variant.config); secrets(it, variant, actor.teamId, id)
                 it[createdAt] = now; it[updatedAt] = now; it[ownerId] = me
             }
             val created = requireVariant(actor.teamId, id)
@@ -93,10 +93,10 @@ class SqlVariantService(
                 throw TeamFailure("variant_exists", 409, "You already have a variant with this name for this target.")
             Variants.update({ (Variants.id eq id) and (Variants.teamId eq actor.teamId) }) {
                 it[name] = update.name; it[config] = Json.encodeToString(update.config)
-                if (update.clearSharedSecret) it[sharedSecret] = null
-                update.sharedSecret?.let { secret -> it[sharedSecret] = seal(secret, actor.teamId, id) }
+                secrets(it, current, update, actor.teamId)
                 it[version] = current.version + 1; it[updatedAt] = nowMillis()
             }
+            rotated(current, update)
             audit(actor.teamId, actor.member.id, "variant.personal.updated", id)
             requireVariant(actor.teamId, id)
         }
@@ -147,7 +147,7 @@ class SqlVariantService(
             Variants.insert {
                 it[Variants.id] = id; it[teamId] = actor.teamId; it[kind] = variant.kind.name; it[target] = variant.target
                 it[name] = variant.name; it[binding] = variant.binding.name; it[version] = 1; it[endpoint] = variant.endpoint
-                it[config] = Json.encodeToString(variant.config); it[sharedSecret] = variant.sharedSecret?.let { secret -> seal(secret, actor.teamId, id) }
+                it[config] = Json.encodeToString(variant.config); secrets(it, variant, actor.teamId, id)
                 it[createdAt] = now; it[updatedAt] = now
                 if (variant.kind == VariantKind.MCP && variant.transport == McpTransport.STDIO) variant.command?.let { command ->
                     it[transport] = variant.transport.wire; it[Variants.command] = command.launcher.wire; it[args] = Json.encodeToString(listOf(command.pkg) + command.args)
@@ -219,10 +219,10 @@ class SqlVariantService(
             throw TeamFailure("variant_exists", 409, "A variant with this name already exists for this target.")
         Variants.update({ (Variants.id eq id) and (Variants.teamId eq actor.teamId) }) {
             it[name] = update.name; it[config] = Json.encodeToString(update.config)
-            if (update.clearSharedSecret) it[sharedSecret] = null
-            update.sharedSecret?.let { secret -> it[sharedSecret] = seal(secret, actor.teamId, id) }
+            secrets(it, current, update, actor.teamId)
             it[version] = current.version + 1; it[updatedAt] = nowMillis()
         }
+        rotated(current, update)
         audit(actor.teamId, actor.member.id, "variant.updated", id)
         requireVariant(actor.teamId, id)
     }
@@ -243,6 +243,7 @@ class SqlVariantService(
         VariantService.validateMemberSecret(variant, memberSecret)
         if (excluded(memberId, variant.slot)) throw TeamFailure("variant_excluded", 409, "This member is excluded from this target. Remove the exclusion first.")
         val now = nowMillis()
+        forgetConnections(actor.teamId, listOf(memberId), variant.slot)
         VariantAssignments.deleteWhere { (VariantAssignments.memberId eq memberId) and (kind eq variant.kind.name) and (target eq variant.target) }
         VariantAssignments.insert { it.assignment(actor.teamId, memberId, variant, AssignmentSource.DIRECT, memberSecret?.let { secret -> seal(secret, actor.teamId, variant.id, memberId) }, now) }
         audit(actor.teamId, actor.member.id, "variant.assigned", memberId)
@@ -253,6 +254,7 @@ class SqlVariantService(
         VariantService.validateTarget(target)
         write(this, actor)
         requireMember(actor.teamId, memberId)
+        forgetConnections(actor.teamId, listOf(memberId), target)
         val removed = VariantAssignments.deleteWhere { (VariantAssignments.memberId eq memberId) and (teamId eq actor.teamId) and (kind eq target.kind.name) and (VariantAssignments.target eq target.name) }
         if (removed > 0) audit(actor.teamId, actor.member.id, "variant.unassigned", memberId)
     }
@@ -271,6 +273,7 @@ class SqlVariantService(
         val eligible = members.filter { it !in excluded && it !in direct }
         if (eligible.isNotEmpty()) {
             val now = nowMillis()
+            forgetConnections(actor.teamId, eligible, variant.slot)
             VariantAssignments.deleteWhere { (teamId eq actor.teamId) and (kind eq variant.kind.name) and (target eq variant.target) and (memberId inList eligible) }
             VariantAssignments.batchInsert(eligible, shouldReturnGeneratedValues = false) { member -> assignment(actor.teamId, member, variant, AssignmentSource.BULK, null, now) }
             // One event per affected member, so the journal can say who received the variant.
@@ -287,6 +290,7 @@ class SqlVariantService(
         VariantService.validateTarget(target)
         write(this, actor)
         requireMember(actor.teamId, memberId)
+        forgetConnections(actor.teamId, listOf(memberId), target)
         VariantAssignments.deleteWhere { (VariantAssignments.memberId eq memberId) and (teamId eq actor.teamId) and (kind eq target.kind.name) and (VariantAssignments.target eq target.name) }
         if (!excluded(memberId, target)) VariantExclusions.insert {
             it[VariantExclusions.memberId] = memberId; it[kind] = target.kind.name; it[VariantExclusions.target] = target.name
@@ -389,6 +393,39 @@ class SqlVariantService(
     private fun open(envelope: String, team: String, variant: String, member: String? = null) =
         SecretValue(cipher.decrypt(envelope, context(team, variant, member)).toString(Charsets.UTF_8))
     private fun context(team: String, variant: String, member: String?) = listOfNotNull("variant", team, variant, member).joinToString(":")
+
+    /** An OAuth variant's secret is its client secret, in its own column: never a bearer token for an older replica. */
+    private fun secrets(row: org.jetbrains.exposed.v1.core.statements.UpdateBuilder<*>, variant: NewVariant, team: String, id: String) {
+        val sealed = variant.sharedSecret?.let { secret -> seal(secret, team, id) }
+        val oauth = variant.oauth
+        if (oauth == null) row[Variants.sharedSecret] = sealed
+        else {
+            row[Variants.oauth] = McpOAuthColumn.encode(oauth)
+            row[Variants.oauthSecret] = variant.sharedSecret?.let { secret -> cipher.encrypt(secret.reveal().toByteArray(Charsets.UTF_8), McpOAuthColumn.secretContext(team, id)) }
+        }
+    }
+    private fun secrets(row: org.jetbrains.exposed.v1.core.statements.UpdateBuilder<*>, current: Variant, update: VariantUpdate, team: String) {
+        val column = if (current.oauth == null) Variants.sharedSecret else Variants.oauthSecret
+        if (update.clearSharedSecret) row[column] = null
+        update.sharedSecret?.let { secret ->
+            row[column] = if (current.oauth == null) seal(secret, team, current.id)
+                else cipher.encrypt(secret.reveal().toByteArray(Charsets.UTF_8), McpOAuthColumn.secretContext(team, current.id))
+        }
+    }
+    /** A new client secret makes the service account's cached token stale: the next operation fetches one with it. */
+    private fun rotated(current: Variant, update: VariantUpdate) {
+        if (current.oauth?.grant == McpOAuthGrant.CLIENT_CREDENTIALS && (update.sharedSecret != null || update.clearSharedSecret))
+            McpOAuthTokenTable.deleteWhere { McpOAuthTokenTable.variantId eq current.id }
+    }
+    /**
+     * Drops the OAuth tokens [members] obtained for the variants of this slot: an assignment that ends or changes never
+     * hands its connection to the next one. Locally only: the authorization server is not called inside the team lock.
+     */
+    private fun forgetConnections(team: String, members: List<String>, target: VariantTarget) {
+        if (members.isEmpty() || target.kind != VariantKind.MCP) return
+        val variants = Variants.select(Variants.id).where { (Variants.teamId eq team) and slot(target.kind, target.name) }
+        McpOAuthTokenTable.deleteWhere { (McpOAuthTokenTable.subjectId inList members) and (McpOAuthTokenTable.variantId inSubQuery variants) }
+    }
     private fun variant(row: ResultRow): Variant {
         // A transport or launcher this version does not know (written by a newer replica) is never served: it reads as a
         // hosted command, without a command when the launcher is unknown, which resolution withholds.
@@ -398,10 +435,14 @@ class SqlVariantService(
             val packageThenArgs = try { Json.decodeFromString<List<String>>(row[Variants.args] ?: "[]") } catch (_: IllegalArgumentException) { emptyList() }
             packageThenArgs.firstOrNull()?.let { StdioCommand(launcher, it, packageThenArgs.drop(1)) }
         }
+        // OAuth settings this version cannot read (a newer grant) withhold the server the same way: it is never called without them.
+        val stored = row[Variants.oauth]
+        val oauth = stored?.let { McpOAuthColumn.decode(it) }
         return Variant(
             row[Variants.id], VariantKind.valueOf(row[Variants.kind]), row[Variants.target], row[Variants.name], VariantBinding.valueOf(row[Variants.binding]),
             row[Variants.version], row[Variants.endpoint], Json.decodeFromString(row[Variants.config]), row[Variants.sharedSecret] != null,
-            row[Variants.createdAt], row[Variants.updatedAt], transport, command, row[Variants.ownerId].ifEmpty { null },
+            row[Variants.createdAt], row[Variants.updatedAt], if (stored != null && oauth == null) McpTransport.STDIO else transport,
+            command.takeIf { stored == null || oauth != null }, row[Variants.ownerId].ifEmpty { null }, oauth, row[Variants.oauthSecret] != null,
         )
     }
 }

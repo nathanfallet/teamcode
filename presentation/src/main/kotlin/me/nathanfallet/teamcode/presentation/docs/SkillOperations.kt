@@ -307,7 +307,8 @@ internal fun ApiCatalog.variantOperations() {
         operationId = "listVariants"; tag(ApiTags.VARIANTS)
         summary = "List the variants"
         description = "Environment (`ENV`) and MCP variants: a named value or MCP server for one target (an " +
-            "environment variable or an MCP server name). Secrets are never returned, only `hasSharedSecret`. Administrators only."
+            "environment variable or an MCP server name). Secrets are never returned, only `hasSharedSecret` and, for an " +
+            "OAuth MCP server, `hasClientSecret`; a `SHARED` OAuth variant gives its `connection` state. Administrators only."
         responses { ok<List<VariantView>>("The variants.") }
     }
     post("/api/v1/variants") {
@@ -319,7 +320,10 @@ internal fun ApiCatalog.variantOperations() {
             "(`name@1.2.3`, `name==1.2.3`) and up to 32 `args`; `config` holds its visible environment variables and " +
             "`secretVariables` its encrypted ones (up to 16, values of at least 8 characters), which an argument uses as " +
             "`${'$'}{NAME}`. None of these but the secret variables can change later. It needs the server's MCP host " +
-            "(capability `mcp.gateway.stdio.v1`), which runs it for the gateway. Administrators only."
+            "(capability `mcp.gateway.stdio.v1`), which runs it for the gateway. An HTTPS MCP server that asks for an OAuth " +
+            "sign-in takes an `oauth` block instead of a bearer credential (capability `mcp.oauth.v1`, docs/mcp-oauth.md): " +
+            "`grant` `authorization_code` (people connect from the dashboard) or `client_credentials` (a `SHARED` service " +
+            "account with `clientId` and `secret` as its client secret). Administrators only."
         body<CreateVariantRequest>("The variant.")
         responses {
             ok<VariantView>("Created.", HttpStatusCode.Created)
@@ -524,7 +528,9 @@ internal fun ApiCatalog.variantOperations() {
         description = "The MCP servers assigned to the caller and the gateway path of each (`/mcp/<server>`). No " +
             "upstream address or credential. `transport` is `http` or `stdio` (a hosted command); for a hosted command, " +
             "`state` (`idle`, `starting`, `ready`, `failed`, `backoff`) and `failure` are those its process last had, " +
-            "recorded about once a minute. Reading the list warms up the caller's hosted processes."
+            "recorded about once a minute. Reading the list warms up the caller's hosted processes. For a server that uses " +
+            "OAuth (capability `mcp.oauth.v1`), `authorization` is `connected`, `needs_authorization`, `expired` or `failed`, " +
+            "and `authorizeUrl` the dashboard page where it is connected."
         responses { ok<List<McpServerView>>("The servers.") }
     }
     post("/mcp/{server}") {

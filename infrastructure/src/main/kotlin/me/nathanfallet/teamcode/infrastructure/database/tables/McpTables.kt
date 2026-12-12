@@ -55,3 +55,72 @@ object McpStdioStates : Table("mcp_stdio_states") {
     val changedAt = long("changed_at")
     override val primaryKey = PrimaryKey(variantId, memberId, name = "pk_mcp_stdio_states")
 }
+
+/**
+ * The OAuth client TeamCode uses with an MCP variant's authorization server (docs/mcp-oauth.md): the administrator's
+ * client ID bound to the issuer it was first used with, or a dynamic registration. One row per variant.
+ */
+object McpOAuthClients : Table("mcp_oauth_clients") {
+    val variantId = reference("variant_id", Variants.id, onDelete = ReferenceOption.CASCADE)
+    val teamId = reference("team_id", Teams.id, onDelete = ReferenceOption.CASCADE).index("mcp_oauth_client_team")
+    val issuer = varchar("issuer", 2048)
+    /** `preset` or `dynamic`. */
+    val registration = varchar("registration", 16)
+    val clientId = varchar("client_id", 2048)
+    /** AES-GCM envelope of a registered client's secret, bound to the team and variant; null for a public or preset client. */
+    val secret = text("secret").nullable()
+    val clientAuth = varchar("client_auth", 24)
+    val createdAt = long("created_at")
+    override val primaryKey = PrimaryKey(variantId)
+}
+
+/**
+ * The OAuth tokens of one MCP variant and subject: the member for a PER_MEMBER variant, empty for a SHARED one.
+ * [assignedAt] is the PER_MEMBER assignment they were obtained for; the claim fence ([tokenVersion], [refreshPending],
+ * [refreshStartedAt]) serializes refreshes across replicas like GitHub links.
+ */
+object McpOAuthTokenTable : Table("mcp_oauth_tokens") {
+    val variantId = reference("variant_id", Variants.id, onDelete = ReferenceOption.CASCADE)
+    val subjectId = varchar("subject_id", 36).default("")
+    val teamId = reference("team_id", Teams.id, onDelete = ReferenceOption.CASCADE)
+    val assignedAt = long("assigned_at")
+    /** AES-GCM envelope of the access and refresh tokens, bound to the team, variant and subject. */
+    val credential = text("credential")
+    /** Where the tokens came from (issuer, client, endpoints, resource) as JSON: never a secret. */
+    val origin = text("origin")
+    val state = varchar("state", 24)
+    val failure = varchar("failure", 64).nullable()
+    val scope = varchar("scope", 1024).nullable()
+    /** Scopes a `403 insufficient_scope` asked for since the connection, requested at the next one. */
+    val requiredScope = varchar("required_scope", 1024).nullable()
+    val expiresAt = long("expires_at").nullable()
+    val refreshable = bool("refreshable")
+    val tokenVersion = integer("token_version")
+    val refreshPending = bool("refresh_pending").default(false)
+    val refreshStartedAt = long("refresh_started_at").default(0)
+    val connectedBy = varchar("connected_by", 36).nullable()
+    val connectedAt = long("connected_at")
+    val refreshedAt = long("refreshed_at")
+    override val primaryKey = PrimaryKey(variantId, subjectId, name = "pk_mcp_oauth_tokens")
+    init { index("mcp_oauth_token_team", false, teamId, subjectId) }
+}
+
+/** Pending authorizations, single-use and short-lived. [id] is the SHA-256 of `state`, never `state` itself. */
+object McpOAuthFlows : Table("mcp_oauth_flows") {
+    val id = char("id", 64)
+    val teamId = reference("team_id", Teams.id, onDelete = ReferenceOption.CASCADE)
+    val memberId = reference("member_id", Members.id, onDelete = ReferenceOption.CASCADE).index("mcp_oauth_flow_member")
+    val variantId = reference("variant_id", Variants.id, onDelete = ReferenceOption.CASCADE)
+    val subjectId = varchar("subject_id", 36)
+    val assignedAt = long("assigned_at")
+    /** AES-GCM envelope of the PKCE verifier, bound to the flow and member. */
+    val secret = text("secret")
+    val origin = text("origin")
+    val issRequired = bool("iss_required")
+    val redirectUri = varchar("redirect_uri", 2048)
+    val scope = varchar("scope", 1024).nullable()
+    val browserHash = char("browser_hash", 64)
+    val expiresAt = long("expires_at").index("mcp_oauth_flow_expiry")
+    val createdAt = long("created_at")
+    override val primaryKey = PrimaryKey(id)
+}

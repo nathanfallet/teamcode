@@ -66,6 +66,42 @@ enum class StdioLauncher(val wire: String) {
  */
 data class StdioCommand(val launcher: StdioLauncher, val pkg: String, val args: List<String> = emptyList())
 
+/** How an OAuth MCP variant obtains its tokens (docs/mcp-oauth.md). [wire] is the API and stored value. */
+enum class McpOAuthGrant(val wire: String) {
+    /** A person signs in from the dashboard: a member for a PER_MEMBER variant, an administrator for a SHARED one. */
+    AUTHORIZATION_CODE("authorization_code"),
+    /** A service account: the gateway exchanges the variant's client ID and secret for a token, with no browser. */
+    CLIENT_CREDENTIALS("client_credentials");
+    companion object {
+        fun parse(value: String) = entries.find { it.wire == value } ?: throw TeamFailure("invalid_variant", 400, "Use the authorization_code or client_credentials grant.")
+    }
+}
+
+/** How TeamCode authenticates to an authorization server's token endpoint (RFC 6749 2.3.1, OAuth 2.1 2.4.1). */
+enum class McpClientAuth(val wire: String) {
+    NONE("none"), CLIENT_SECRET_BASIC("client_secret_basic"), CLIENT_SECRET_POST("client_secret_post");
+    companion object {
+        fun parse(value: String) = entries.find { it.wire == value } ?: throw TeamFailure("invalid_variant", 400, "Use none, client_secret_basic or client_secret_post.")
+    }
+}
+
+/**
+ * The OAuth setup of an HTTPS MCP variant, fixed at creation like its endpoint. Not secret: administrators read it. The
+ * client secret, when there is one, is the variant's secret, kept in its own envelope. Everything else (authorization
+ * server, endpoints, scopes it offers, client registration) is discovered from the MCP server.
+ */
+data class McpOAuthSettings(
+    val grant: McpOAuthGrant,
+    /** A client the administrator registered with the authorization server; required for client credentials. */
+    val clientId: String? = null,
+    /** Space-separated scopes to request instead of those the server advertises. */
+    val scope: String? = null,
+    /** Client credentials only: the token URL, for a server that publishes no metadata. */
+    val tokenEndpoint: String? = null,
+    /** How to authenticate to the token endpoint; chosen from the authorization server's metadata when null. */
+    val clientAuth: McpClientAuth? = null,
+)
+
 /**
  * Variant metadata. Secret values are not part of this type; [hasSharedSecret] only says whether one is stored.
  * An MCP variant has either an [endpoint] ([McpTransport.HTTP]) or a [command] ([McpTransport.STDIO]); for a hosted
@@ -77,15 +113,21 @@ data class Variant(
     val createdAt: Long, val updatedAt: Long, val transport: McpTransport = McpTransport.HTTP, val command: StdioCommand? = null,
     /** The member who owns a personal variant, assigned to them alone; null for a team variant. */
     val ownerId: String? = null,
+    /** An HTTPS MCP variant reached with OAuth (docs/mcp-oauth.md); its client secret is never [hasSharedSecret]. */
+    val oauth: McpOAuthSettings? = null,
+    val hasClientSecret: Boolean = false,
 ) {
     val slot get() = VariantTarget(kind, target)
 }
 
-/** For a hosted command, [sharedSecret] is a [StdioEnvironment] object of secret variables, not a bare credential. */
+/**
+ * For a hosted command, [sharedSecret] is a [StdioEnvironment] object of secret variables, not a bare credential; for an
+ * OAuth variant ([oauth]), it is the client secret.
+ */
 data class NewVariant(
     val kind: VariantKind, val target: String, val name: String, val binding: VariantBinding,
     val endpoint: String? = null, val config: Map<String, String> = emptyMap(), val sharedSecret: SecretValue? = null,
-    val transport: McpTransport = McpTransport.HTTP, val command: StdioCommand? = null,
+    val transport: McpTransport = McpTransport.HTTP, val command: StdioCommand? = null, val oauth: McpOAuthSettings? = null,
 )
 
 /**
@@ -238,8 +280,10 @@ interface VariantService {
             if (variant.kind == VariantKind.ENV && (variant.transport != McpTransport.HTTP || variant.command != null))
                 throw invalid("Environment variants have a value only, no transport or command.")
             validateFields(variant.kind, variant.name, variant.transport, variant.endpoint, variant.command, variant.config, variant.sharedSecret)
+            variant.oauth?.let { validateOAuth(variant.kind, variant.transport, variant.binding, variant.config, it, variant.sharedSecret != null) }
             when {
-                variant.binding == VariantBinding.PER_MEMBER && variant.sharedSecret != null ->
+                // An OAuth variant's secret is its client secret, a property of the variant whatever the binding.
+                variant.binding == VariantBinding.PER_MEMBER && variant.sharedSecret != null && variant.oauth == null ->
                     throw invalid("A per-member variant stores its values on each assignment, not on the variant.")
                 variant.kind == VariantKind.ENV && variant.binding == VariantBinding.SHARED && variant.sharedSecret == null ->
                     throw invalid("A shared environment variant needs a value.")
@@ -252,9 +296,13 @@ interface VariantService {
         }
         fun validate(current: Variant, update: VariantUpdate) {
             validateFields(current.kind, update.name, current.transport, current.endpoint, current.command, update.config, update.sharedSecret)
-            if (current.binding == VariantBinding.PER_MEMBER && (update.sharedSecret != null || update.clearSharedSecret))
+            if (current.binding == VariantBinding.PER_MEMBER && current.oauth == null && (update.sharedSecret != null || update.clearSharedSecret))
                 throw invalid("A per-member variant stores its values on each assignment, not on the variant.")
             if (update.clearSharedSecret && update.sharedSecret != null) throw invalid("Either replace or clear the shared secret, not both.")
+            current.oauth?.let { oauth ->
+                validateOAuth(current.kind, current.transport, current.binding, update.config, oauth,
+                    hasSecret = update.sharedSecret != null || (current.hasClientSecret && !update.clearSharedSecret))
+            }
             if (current.kind == VariantKind.ENV && update.clearSharedSecret) throw invalid("A shared environment variant needs a value.")
             val command = current.command
             if (current.kind == VariantKind.MCP && current.transport == McpTransport.STDIO && command != null) {
@@ -271,6 +319,11 @@ interface VariantService {
         }
         /** As above, and for a hosted command the member's value is an object of secret variables holding every `${NAME}` its arguments use. */
         fun validateMemberSecret(variant: Variant, secret: SecretValue?) {
+            // A per-member OAuth variant takes no value at assignment: the member connects their own account afterwards.
+            if (variant.oauth != null) {
+                if (secret != null) throw invalid("An OAuth MCP variant takes no member value: the member connects their own account from the dashboard.")
+                return
+            }
             validateMemberSecret(variant.binding, secret)
             val command = variant.command
             if (secret == null) return
@@ -344,6 +397,31 @@ interface VariantService {
             val uri = try { URI(endpoint) } catch (_: URISyntaxException) { throw invalid("Use a valid HTTPS MCP endpoint.") }
             if (endpoint.length > 2048 || uri.scheme != "https" || uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawFragment != null)
                 throw invalid("Use an HTTPS MCP endpoint without credentials or a fragment; put credentials in the encrypted secret.")
+        }
+        /** RFC 6749 scope tokens (NQCHAR), separated by single spaces. */
+        private val scopeToken = Regex("[\\x21\\x23-\\x5B\\x5D-\\x7E]+")
+        fun isScope(value: String) = value.length <= 1024 && value.split(' ').all { scopeToken.matches(it) }
+        /** A client identifier: printable ASCII without spaces (RFC 6749 VSCHAR), at most 2048 (a metadata document URL). */
+        private val clientIdPattern = Regex("[\\x21-\\x7E]{1,2048}")
+        private fun validateOAuth(kind: VariantKind, transport: McpTransport, binding: VariantBinding, config: Map<String, String>, oauth: McpOAuthSettings, hasSecret: Boolean) {
+            if (kind != VariantKind.MCP || transport != McpTransport.HTTP) throw invalid("OAuth applies to remote HTTPS MCP servers only.")
+            if (config.keys.any { it.equals("credentialHeader", ignoreCase = true) })
+                throw invalid("An OAuth MCP server receives its token in the Authorization header: remove credentialHeader.")
+            oauth.clientId?.let { if (!clientIdPattern.matches(it)) throw invalid("Use a client ID of printable characters without spaces (at most 2048).") }
+            oauth.scope?.let { if (!isScope(it)) throw invalid("Write scopes as space-separated OAuth scope tokens (at most 1024 characters).") }
+            if (hasSecret && oauth.clientId == null) throw invalid("A client secret belongs to a client ID: enter both, or neither to let TeamCode register itself.")
+            if (oauth.clientAuth == McpClientAuth.NONE && hasSecret) throw invalid("A client that authenticates with none has no secret.")
+            if (oauth.clientAuth != null && oauth.clientAuth != McpClientAuth.NONE && !hasSecret) throw invalid("${oauth.clientAuth.wire} needs the client secret.")
+            when (oauth.grant) {
+                McpOAuthGrant.AUTHORIZATION_CODE ->
+                    if (oauth.tokenEndpoint != null) throw invalid("The token endpoint of a sign-in flow is discovered from the MCP server.")
+                McpOAuthGrant.CLIENT_CREDENTIALS -> {
+                    if (binding != VariantBinding.SHARED) throw invalid("A service account is one identity for everyone assigned: use the shared binding.")
+                    if (oauth.clientId == null || !hasSecret) throw invalid("Client credentials need the client ID and its secret.")
+                    if (oauth.clientAuth == McpClientAuth.NONE) throw invalid("Client credentials authenticate with the client secret.")
+                    oauth.tokenEndpoint?.let { validateEndpoint(it) }
+                }
+            }
         }
         private fun invalid(message: String) = TeamFailure("invalid_variant", 400, message)
     }

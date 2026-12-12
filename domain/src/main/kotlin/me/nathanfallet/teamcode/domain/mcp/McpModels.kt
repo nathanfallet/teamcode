@@ -81,7 +81,7 @@ class UpstreamTool(val name: String, val definition: String)
 class UpstreamCallResult(val result: String, val isError: Boolean, val bytes: Long)
 
 /** Why an upstream operation failed. The message is returned to the calling member only, never journaled or logged. */
-class McpUpstreamFailure(val outcome: McpOutcome, message: String) : Exception(message)
+open class McpUpstreamFailure(val outcome: McpOutcome, message: String) : Exception(message)
 
 /**
  * Talks to one upstream MCP server on behalf of the gateway. Implementations attach the server's credential, refuse

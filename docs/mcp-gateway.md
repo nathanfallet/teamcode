@@ -15,7 +15,7 @@ This page describes the authenticated MCP gateway for the V2 roadmap item [MCP g
 | Timeouts, response/request size bounds, concurrency and per-minute rate per member and server | Done |
 | Metadata-only journal, per-member usage (API and dashboard) | Done |
 | Private-network (SSRF) refusal at connection time | Done, on the address the connection dials (no DNS rebinding) |
-| Member-driven delegated OAuth with the upstream server | Planned (credentials are supplied by an administrator today) |
+| OAuth with the upstream server: members and administrators connect from the dashboard (authorization code with PKCE), service accounts use client credentials; refresh, retry on `401`, step-up, revocation | Done, see [MCP OAuth](mcp-oauth.md#what-is-supported) for what is and is not covered |
 | `teamcode run claude` / `teamcode run codex` connecting one agent-side MCP server per assigned server, for the launch only | Done; not yet exercised with a real agent |
 | Cloud sessions: the runner connects the owner's servers to the agent through its loopback relay with the execution credential, see [cloud sessions](cloud-sessions.md#team-mcp-servers-and-skills) | Done; not yet exercised with a real agent |
 | Resources, prompts, sampling, elicitation, server-initiated notifications | Not supported |
@@ -57,7 +57,7 @@ The gateway connects to the variant's HTTPS endpoint with the credential of the 
 
 Credentials never reach the workstation: they are not part of any response, error or journal row, and every upstream result, tool definition and error message is scrubbed of the credential before it is returned, in case an upstream echoes it. Scrubbing works on the decoded JSON tree (string values, keys and bare tokens), so the result stays valid JSON, and an error message is scrubbed before it is truncated.
 
-**Delegated OAuth.** Only the minimal base exists: an administrator stores a member's delegated token at assignment, and replacing or removing the assignment rotates or revokes it. A member-driven authorization flow with the upstream server (OAuth discovery, consent, refresh-token rotation, member-initiated revocation) is not implemented. An expired delegated token makes the upstream answer 401, which the member sees as a tool error until an administrator updates the assignment.
+**Delegated OAuth.** An HTTPS MCP variant can use OAuth instead of a stored credential (design and status: [MCP OAuth](mcp-oauth.md)). With a `PER_MEMBER` variant, each member connects their own account from the dashboard (**MCP connections**); with a `SHARED` one, an administrator connects once for everyone assigned; a service account uses the client credentials grant with no browser. The gateway discovers the authorization server from the upstream, keeps the tokens encrypted, sends the current access token on each operation, refreshes it before it expires and once more on a `401`, and drops a member's tokens when their assignment changes. Agents never see a token: a missing or expired connection is a tool error (or a `tools/list` JSON-RPC error `-32010`) naming the page where to connect. A variant without OAuth keeps the administrator-supplied credential described above: an expired one makes the upstream answer 401, which the member sees as a tool error until an administrator updates the assignment.
 
 ## Hosted stdio servers
 

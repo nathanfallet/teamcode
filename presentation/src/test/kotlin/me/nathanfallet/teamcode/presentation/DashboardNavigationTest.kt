@@ -21,7 +21,7 @@ class DashboardNavigationTest {
         val adminPaths = links.filter { it.visibleTo(admin, all) }.map { it.path }.toSet()
         val memberPaths = links.filter { it.visibleTo(member, all) }.map { it.path }.toSet()
         for (path in listOf("/dashboard/mcp", "/dashboard/cloud", "/dashboard/variants", "/dashboard/github", "/dashboard/settings", "/dashboard/members", "/dashboard/accounts", "/dashboard/skills", "/dashboard/audit")) assertTrue(path in adminPaths, path)
-        for (path in listOf("/dashboard/groups", "/dashboard/capacity", "/dashboard/sessions", "/dashboard/agent-guidance", "/dashboard/devices", "/dashboard/service-keys", "/dashboard/github", "/dashboard/password", "/dashboard/settings", "/dashboard/skills")) assertTrue(path in memberPaths, path)
+        for (path in listOf("/dashboard/groups", "/dashboard/capacity", "/dashboard/sessions", "/dashboard/agent-guidance", "/dashboard/devices", "/dashboard/service-keys", "/dashboard/github", "/dashboard/password", "/dashboard/settings", "/dashboard/skills", "/dashboard/mcp/connections")) assertTrue(path in memberPaths, path)
         for (path in listOf("/dashboard/mcp", "/dashboard/cloud", "/dashboard/variants", "/dashboard/members", "/dashboard/accounts", "/dashboard/usage", "/dashboard/forecasts", "/dashboard/models", "/dashboard/routes", "/dashboard/audit")) assertFalse(path in memberPaths, path)
         assertTrue(DASHBOARD_MENU.size <= 5)
         assertFalse(links.first { it.path == "/dashboard/mcp" }.visibleTo(admin, all - DashboardFeature.MCP))

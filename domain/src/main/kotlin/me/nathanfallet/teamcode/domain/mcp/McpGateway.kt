@@ -57,8 +57,14 @@ sealed interface McpCallOutcome {
     class Failed(val code: String, val message: String) : McpCallOutcome
 }
 
-/** One server assigned to a member; [state] and [failure] are those of a hosted command's process (see [HostedProcessRecord]). */
-data class AssignedMcpServer(val name: String, val hosted: Boolean, val state: String?, val failure: String?)
+/**
+ * One server assigned to a member; [state] and [failure] are those of a hosted command's process (see [HostedProcessRecord]).
+ * For an OAuth server, [authorization] is its connection state ([McpConnectionStates]) and [authorizeUrl] where to connect it.
+ */
+data class AssignedMcpServer(
+    val name: String, val hosted: Boolean, val state: String?, val failure: String?,
+    val authorization: String? = null, val authorizeUrl: String? = null,
+)
 
 /** A tool the member cannot call: unknown, not assigned, restricted or revoked. Reported identically for all four. */
 class McpToolDenied : Exception("Unknown tool.")
@@ -79,6 +85,8 @@ class McpGateway(
     private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** The states the sweep recorded for hosted processes; without it, hosted servers are listed without a state. */
     private val hostedStates: HostedProcessStateStore? = null,
+    /** Connection states of OAuth servers for [assigned]; without it, they are listed without one. */
+    private val oauth: McpOAuthService? = null,
 ) {
     /** Whether hosted commands (transport stdio) are served: the server has an MCP host. */
     val hostsCommands get() = upstream.hostsCommands
@@ -102,9 +110,13 @@ class McpGateway(
         val records = if (hosted.isEmpty() || hostedStates == null) emptyMap() else try {
             hostedStates.records(actor.teamId, hosted.map { it.variantId }.distinct(), actor.member.id).associateBy { it.variantId to it.memberId }
         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+        val bindings = servers.mapNotNull { it.oauth }
+        val authorizations = if (bindings.isEmpty() || oauth == null) emptyMap() else try { oauth.states(actor.teamId, bindings) }
+            catch (error: CancellationException) { throw error } catch (_: Exception) { emptyMap() }
         return servers.map { server ->
             val transport = server.transport as? me.nathanfallet.teamcode.domain.variants.McpServerTransport.Stdio
-                ?: return@map AssignedMcpServer(server.name, hosted = false, state = null, failure = null)
+                ?: return@map AssignedMcpServer(server.name, hosted = false, state = null, failure = null,
+                    authorization = server.oauth?.let { authorizations[server.name] }, authorizeUrl = server.oauth?.let { oauth?.connectionsUrl })
             if (records == null) return@map AssignedMcpServer(server.name, hosted = true, state = null, failure = null)
             val record = records[server.variantId to transport.processMemberId]
             AssignedMcpServer(server.name, hosted = true, state = record?.stateFor(transport.key) ?: HostedProcessStates.IDLE, failure = record?.failureFor(transport.key))
@@ -123,6 +135,7 @@ class McpGateway(
     /**
      * Tools of one assigned server, filtered by the variant's tool policy. A saturated or failing upstream lists none.
      * @throws McpServerDenied when [server] is not assigned to the member.
+     * @throws McpAuthorizationRequired when an OAuth server needs someone to connect it: the agent shows why it has no tools.
      */
     suspend fun listTools(actor: Principal, server: String): List<GatewayTool> {
         actor.requireScope(ServiceScope.MCP)
@@ -134,6 +147,7 @@ class McpGateway(
             if (failure.code == "mcp_tool_denied") throw McpServerDenied() // Revoked between resolution and admission.
             if (failure.status != 429) throw failure
             return emptyList()
+        } catch (failure: McpAuthorizationRequired) { throw failure
         } catch (_: McpUpstreamFailure) { return emptyList() }
         return tools.asSequence()
             .filter { McpToolPolicy.isToolName(it.name) && policy.allows(it.name) }
