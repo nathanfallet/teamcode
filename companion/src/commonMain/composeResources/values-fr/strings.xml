@@ -941,6 +941,8 @@
     <string name="waits_resumes_at">Reprend %1$s</string>
     <string name="waits_event_until">Attend un webhook, expire %1$s</string>
     <string name="waits_event_until_ask">Attend un webhook, expire %1$s, puis te demande</string>
+    <string name="waits_show_more">Voir plus</string>
+    <string name="waits_show_less">Voir moins</string>
     <string name="waits_withdraw">Annuler</string>
     <string name="waits_withdraw_failed">Annulation impossible. Réessaie.</string>
     <string name="tab_workflows">Workflows</string>

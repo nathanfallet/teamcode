@@ -11,7 +11,9 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import kotlinx.coroutines.CoroutineScope
@@ -182,6 +184,30 @@ class WaitsScreenTest {
         // The section belongs to the open list: the answered one does not carry it.
         onNodeWithTag("waits-filter-answered").performClick()
         onNodeWithTag("waits-in-progress").assertDoesNotExist()
+    }
+
+    @Test fun aLongBodyFoldsWithShowMoreAndAShortOneHasNoControl() = runComposeUiTest {
+        val long = (1..40).joinToString("\n\n") { "Paragraph $it of the **request** with `code`." }
+        val screen = screen({
+            byStatus[WaitStatus.OPEN] = listOf(wait("w1", "Long", "S1").copy(body = long), wait("w2", "Short", "S2").copy(body = "A **bold** word and `inline`."))
+        })
+        waitUntil { screen.model.uiState.value.loaded }
+        onNodeWithTag("wait-body-toggle-w2").assertDoesNotExist()
+        onNodeWithText("A bold word and", substring = true).assertExists() // the inline code gets its padding spaces, the markers are gone
+        onNodeWithText("inline", substring = true).assertExists()
+        onNodeWithText("**", substring = true).assertDoesNotExist()
+        fun height() = onNodeWithTag("wait-body-w1").getBoundsInRoot().let { it.bottom - it.top }
+        onNodeWithTag("wait-body-toggle-w1").assertTextContains("Show more")
+        val folded = height()
+        onNodeWithTag("wait-body-toggle-w1").performClick()
+        waitForIdle()
+        onNodeWithTag("wait-body-toggle-w1").assertTextContains("Show less")
+        assertTrue(height() > folded * 2, "expanded body is much taller than the folded one")
+        onNodeWithTag("wait-body-toggle-w1").performScrollTo().performClick() // the expanded body pushes it below the window
+        waitForIdle()
+        onNodeWithTag("wait-body-toggle-w1").assertTextContains("Show more")
+        onNodeWithTag("wait-body-w1").performScrollTo()
+        assertEquals(folded, height())
     }
 
     @Test fun theSessionIsOpenedFromItsCard() = runComposeUiTest {

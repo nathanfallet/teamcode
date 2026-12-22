@@ -119,7 +119,7 @@ internal fun WaitCard(
         }
         wait.sessionName?.let { Text(stringResource(Res.string.waits_from_session, it), style = MetaStyle, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("wait-session-${wait.id}")) }
         Text(waitTitle(wait), color = colors.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        wait.body?.takeIf { it.isNotBlank() }?.let { Text(it, color = colors.muted, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis) }
+        wait.body?.takeIf { it.isNotBlank() }?.let { WaitBody(wait.id, it, Modifier.testTag("wait-body-${wait.id}")) }
         if (wait.open && wait.source == WaitSource.WAIT) {
             wait.fields.forEach { WaitFieldInput(wait, it, draft.inputs[it.id], onInput) }
             draft.problem?.let { Banner(it.words(), Tone.WARN, Modifier.testTag("wait-problem")) }
