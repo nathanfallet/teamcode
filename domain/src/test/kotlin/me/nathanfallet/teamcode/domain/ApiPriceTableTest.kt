@@ -70,7 +70,7 @@ class ApiPriceTableTest {
 
     @Test fun theAnthropicListIsValidDatedAndPricesEachCurrentModel() {
         val rows = ApiPrices.validate(AnthropicListPrices.rows)
-        assertTrue(rows.all { it.provider == "anthropic" && it.effectiveFromDay == AnthropicListPrices.CHECKED_ON_DAY })
+        assertTrue(rows.all { it.provider == "anthropic" && it.effectiveFromDay == AnthropicListPrices.CHECKED_ON_DAY || it.model.endsWith("-5-6") && it.effectiveFromDay == AnthropicListPrices.CLAUDE_5_6_DAY })
         assertEquals(20_747, AnthropicListPrices.CHECKED_ON_DAY, "2026-10-21, the day the list was read")
         val table = ApiPriceTable(rows)
         fun prices(model: String) = table.priceFor("anthropic", model, AnthropicListPrices.CHECKED_ON_DAY)?.let {
@@ -79,6 +79,12 @@ class ApiPriceTableTest {
         assertEquals(listOf(4_000_000L, 5_000_000L, 200_000L, 20_000_000L), prices("claude-opus-5-5"))
         assertEquals(listOf(5_000_000L, 6_250_000L, 500_000L, 25_000_000L), prices("claude-opus-5"), "The longer claude-opus-5-5 row does not price Opus 5")
         assertEquals(listOf(5_000_000L, 6_250_000L, 500_000L, 25_000_000L), prices("claude-opus-4-5-20251101"), "A dated identifier uses its family row")
+        assertEquals(20_808, AnthropicListPrices.CLAUDE_5_6_DAY, "2026-12-21, the release day of Claude 5.6")
+        fun priceOn(model: String) = table.priceFor("anthropic", model, AnthropicListPrices.CLAUDE_5_6_DAY)?.let {
+            listOf(it.inputMicros, it.cacheWriteMicros, it.cacheReadMicros, it.outputMicros)
+        }
+        assertEquals(prices("claude-opus-5-5"), priceOn("claude-opus-5-6"), "Opus 5.6 costs what Opus 5.5 does, not the Opus 5 row")
+        assertEquals(prices("claude-sonnet-5-5"), priceOn("claude-sonnet-5-6"), "Sonnet 5.6 costs what Sonnet 5.5 does, not the Sonnet 5 row")
         assertEquals(listOf(10_000_000L, 12_500_000L, 250_000L, 50_000_000L), prices("claude-fable-5-1"))
         assertEquals(listOf(10_000_000L, 12_500_000L, 1_000_000L, 50_000_000L), prices("claude-fable-5"))
         assertEquals(listOf(2_000_000L, 2_500_000L, 100_000L, 10_000_000L), prices("claude-sonnet-5-5"))
