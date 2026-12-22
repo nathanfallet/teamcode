@@ -70,7 +70,7 @@ class ApiPriceTableTest {
 
     @Test fun theAnthropicListIsValidDatedAndPricesEachCurrentModel() {
         val rows = ApiPrices.validate(AnthropicListPrices.rows)
-        assertTrue(rows.all { it.provider == "anthropic" && it.effectiveFromDay == AnthropicListPrices.CHECKED_ON_DAY || it.model.endsWith("-5-6") && it.effectiveFromDay == AnthropicListPrices.CLAUDE_5_6_DAY })
+        assertTrue(rows.all { it.provider == "anthropic" && it.effectiveFromDay == AnthropicListPrices.CHECKED_ON_DAY || it.model.endsWith("-5-6") && it.effectiveFromDay == AnthropicListPrices.CLAUDE_5_6_DAY || it.model == "claude-fable-5-2" && it.effectiveFromDay == AnthropicListPrices.FABLE_5_2_DAY })
         assertEquals(20_747, AnthropicListPrices.CHECKED_ON_DAY, "2026-10-21, the day the list was read")
         val table = ApiPriceTable(rows)
         fun prices(model: String) = table.priceFor("anthropic", model, AnthropicListPrices.CHECKED_ON_DAY)?.let {
@@ -85,6 +85,10 @@ class ApiPriceTableTest {
         }
         assertEquals(prices("claude-opus-5-5"), priceOn("claude-opus-5-6"), "Opus 5.6 costs what Opus 5.5 does, not the Opus 5 row")
         assertEquals(prices("claude-sonnet-5-5"), priceOn("claude-sonnet-5-6"), "Sonnet 5.6 costs what Sonnet 5.5 does, not the Sonnet 5 row")
+        assertEquals(20_766, AnthropicListPrices.FABLE_5_2_DAY, "2026-11-09, the release day of Claude Fable 5.2")
+        assertEquals(listOf(8_000_000L, 10_000_000L, 200_000L, 40_000_000L), table.priceFor("anthropic", "claude-fable-5-2", AnthropicListPrices.FABLE_5_2_DAY)?.let {
+            listOf(it.inputMicros, it.cacheWriteMicros, it.cacheReadMicros, it.outputMicros)
+        }, "Fable 5.2 has its own row, not the Fable 5 one")
         assertEquals(listOf(10_000_000L, 12_500_000L, 250_000L, 50_000_000L), prices("claude-fable-5-1"))
         assertEquals(listOf(10_000_000L, 12_500_000L, 1_000_000L, 50_000_000L), prices("claude-fable-5"))
         assertEquals(listOf(2_000_000L, 2_500_000L, 100_000L, 10_000_000L), prices("claude-sonnet-5-5"))

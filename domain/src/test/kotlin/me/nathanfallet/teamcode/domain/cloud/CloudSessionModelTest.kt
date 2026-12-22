@@ -102,8 +102,11 @@ class CloudSessionModelTest {
         assertEquals(listOf("claude-sonnet-5-5"), CloudModelCatalog.options("claude", ModelPolicy(allowedModels = listOf("claude-sonnet-5-5"))).map { it.id })
         assertTrue(CloudModelCatalog.options("claude", ModelPolicy(allowedModels = listOf("claude-*"), deniedModels = listOf("claude-*"))).isEmpty())
         val codexIds = CloudModelCatalog.options("codex", ModelPolicy()).map { it.id }
-        assertEquals(listOf("gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"), codexIds)
-        assertTrue("gpt-reserve" !in codexIds && "codex-auto-review" !in codexIds, "Hidden entries of Codex's cache are not offered")
+        assertEquals(listOf("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"), codexIds)
+        assertTrue(listOf("gpt-reserve", "codex-auto-review", "gpt-5.6-sol", "gpt-5.6-terra").none { it in codexIds }, "Hidden entries of Codex's cache are not offered")
+        assertTrue("claude-opus-5" in defaults && "claude-sonnet-5" in defaults)
+        assertTrue("claude-fable-5-2" !in defaults, "The default policy denies Fable")
+        assertEquals("claude-fable-5-2", CloudModelCatalog.options("claude", ModelPolicy(allowedModels = listOf("claude-*"), deniedModels = emptyList())).first().id, "Fable 5.2 comes first once a policy allows it")
         assertTrue(CloudModelCatalog.options("unknown", ModelPolicy()).isEmpty())
         assertEquals("claude-opus", CloudModelCatalog.resolved("Opus"))
     }
