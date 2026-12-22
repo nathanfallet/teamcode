@@ -47,15 +47,15 @@ The budget above is what the accounts have **left** today: an account at 94% of 
 
 No price applies until an administrator enters or loads one. The team's **API price table** says what each provider's pay-as-you-go API charges, per model or model family, from a date: the one place to update when a list price changes. Edit it on the same dashboard page (dollars per million tokens) or with `GET`/`PUT /api/v1/policy/api-prices` (`GET` with `usage:read`; `PUT` replaces the whole table, interactive administrators, audited as `capacity.api_price_changed`).
 
-- **Load current Anthropic prices.** The button of that name, or `POST /api/v1/policy/api-prices/load-defaults` (interactive administrators, audited as `capacity.api_prices_defaults_loaded`), adds Anthropic's pay-as-you-go list prices for the current Claude models, as read on 2026-10-21 from [the Anthropic pricing page](https://platform.claude.com/docs/en/about-claude/pricing), as rows dated 2026-10-21. Nothing is loaded automatically. A row already present for the same model and date is kept, so loading twice changes nothing. Cache writes use the five-minute rate (the ledger does not split five-minute and one-hour writes), and Claude Haiku 5.5 its rate for prompts up to 100,000 tokens. Check the rows against the current list before relying on them; a later list is loaded as new rows with a later date. The rows (dollars per million tokens: input, cache write, cache read, output):
+- **Load current Anthropic prices.** The button of that name, or `POST /api/v1/policy/api-prices/load-defaults` (interactive administrators, audited as `capacity.api_prices_defaults_loaded`), adds Anthropic's pay-as-you-go list prices for the current Claude models, as read on 2026-10-21 from [the Anthropic pricing page](https://platform.claude.com/docs/en/about-claude/pricing), as rows dated 2026-10-21 (the Claude Opus 5.6 and Sonnet 5.6 rows, added later at their 5.5 prices, are dated 2026-12-21, their release day). Nothing is loaded automatically. A row already present for the same model and date is kept, so loading twice changes nothing. Cache writes use the five-minute rate (the ledger does not split five-minute and one-hour writes), and Claude Haiku 5.5 its rate for prompts up to 100,000 tokens. Check the rows against the current list before relying on them; a later list is loaded as new rows with a later date. The rows (dollars per million tokens: input, cache write, cache read, output):
 
   | Model prefix | Input | Cache write | Cache read | Output |
   |---|---|---|---|---|
   | `claude-fable-5-1` | 10 | 12.50 | 0.25 | 50 |
   | `claude-fable-5` | 10 | 12.50 | 1 | 50 |
-  | `claude-opus-5-5` | 4 | 5 | 0.20 | 20 |
+  | `claude-opus-5-6`, `claude-opus-5-5` | 4 | 5 | 0.20 | 20 |
   | `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-opus-4-5` | 5 | 6.25 | 0.50 | 25 |
-  | `claude-sonnet-5-5` | 2 | 2.50 | 0.10 | 10 |
+  | `claude-sonnet-5-6`, `claude-sonnet-5-5` | 2 | 2.50 | 0.10 | 10 |
   | `claude-sonnet-5` | 2 | 2.50 | 0.20 | 10 |
   | `claude-sonnet-4-6`, `claude-sonnet-4-5` | 3 | 3.75 | 0.30 | 15 |
   | `claude-haiku-5-5` | 0.10 | 0.125 | 0.01 | 0.50 |

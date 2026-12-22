@@ -70,7 +70,7 @@ object DemoContent {
     )
 
     /** The models the demo's picker offers. */
-    val models = listOf(ModelOption("claude-opus-5-5", "Opus 5.5"), ModelOption("claude-sonnet-5-5", "Sonnet 5.5"), ModelOption("claude-haiku-5-5", "Haiku 5.5"))
+    val models = listOf(ModelOption("claude-opus-5-6", "Opus 5.6"), ModelOption("claude-sonnet-5-6", "Sonnet 5.6"), ModelOption("claude-opus-5-5", "Opus 5.5"), ModelOption("claude-sonnet-5-5", "Sonnet 5.5"), ModelOption("claude-haiku-5-5", "Haiku 5.5"))
 
     /**
      * The agent's only answer in the demo, to every message and every new session: no AI is connected, and nothing the
