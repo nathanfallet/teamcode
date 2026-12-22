@@ -82,12 +82,15 @@ object ApiPrices {
  * `POST /api/v1/policy/api-prices/load-defaults` or the dashboard button, which adds these rows dated [CHECKED_ON_DAY].
  * Cache writes use the 5-minute rate (1.25 × input; the ledger does not split 5-minute and 1-hour writes). Claude Haiku 5.5
  * uses its rate for prompts up to 100,000 tokens. Retired models and limited-availability models (Mythos) are not listed.
- * Claude Opus 5.6 and Sonnet 5.6 rows are dated [CLAUDE_5_6_DAY], their release. A new list is a new [CHECKED_ON_DAY], so loading it adds rows instead of rewriting past days.
+ * Claude Fable 5.2 is dated [FABLE_5_2_DAY] and Claude Opus 5.6 and Sonnet 5.6 are dated [CLAUDE_5_6_DAY], their releases. A new list is a new [CHECKED_ON_DAY], so loading it adds rows instead of rewriting past days.
  */
 object AnthropicListPrices {
     const val SOURCE = "https://platform.claude.com/docs/en/about-claude/pricing"
     /** 2026-10-21 as a UTC day number. */
     const val CHECKED_ON_DAY = 20_747L
+
+    /** 2026-11-09 as a UTC day number: the release of Claude Fable 5.2 (read on 2026-12-22 from [SOURCE]). */
+    const val FABLE_5_2_DAY = 20_766L
 
     /** 2026-12-21 as a UTC day number: the release of Claude Opus 5.6 and Sonnet 5.6, priced like their 5.5 predecessors. */
     const val CLAUDE_5_6_DAY = 20_808L
@@ -96,6 +99,7 @@ object AnthropicListPrices {
         ApiPrice("anthropic", model, day, input, cacheWrite, cacheRead, output)
 
     val rows: List<ApiPrice> = listOf(
+        row("claude-fable-5-2", 8_000_000, 10_000_000, 200_000, 40_000_000, FABLE_5_2_DAY),
         row("claude-fable-5-1", 10_000_000, 12_500_000, 250_000, 50_000_000),
         row("claude-fable-5", 10_000_000, 12_500_000, 1_000_000, 50_000_000),
         row("claude-opus-5-6", 4_000_000, 5_000_000, 200_000, 20_000_000, CLAUDE_5_6_DAY),
